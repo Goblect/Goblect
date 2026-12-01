@@ -1,0 +1,10 @@
+{
+  "$schema": "https://json.schemastore.org/web-manifest-combined.json",
+  "name": "Goblect — Client-Side Privacy & Security Suite",
+  "short_name": "Goblect",
+  "start_url": ".",
+  "display": "standalone",
+  "background_color": "#070709",
+  "theme_color": "#4ade80",
+  "description": "100% client-side file encryption, password tools, cryptographic hashing, checksum verification, and metadata removal."
+}
