@@ -21,6 +21,7 @@
     "lint": "eslint \"src/**/*.ts*\"",
     "preview": "qwik build preview && vite preview --open",
     "start": "vite --open --mode ssr",
+    "test": "vitest run",
     "qwik": "qwik"
   },
   "devDependencies": {
@@ -28,6 +29,7 @@
     "@builder.io/qwik-city": "^1.20.4",
     "@eslint/js": "^9",
     "@types/node": "20.19.0",
+    "@types/qrcode": "^1.5.6",
     "eslint": "9.32.0",
     "eslint-plugin-qwik": "^1.20.4",
     "globals": "16.4.0",
@@ -37,6 +39,25 @@
     "typescript-plugin-css-modules": "latest",
     "undici": "*",
     "vite": "7.3.7",
-    "vite-tsconfig-paths": "^4.2.1"
+    "vite-tsconfig-paths": "^4.2.1",
+    "vitest": "^4.1.12"
+  },
+  "dependencies": {
+    "@noble/hashes": "^2.4.0",
+    "@peculiar/x509": "^3.1.0",
+    "@zxcvbn-ts/core": "^4.3.0",
+    "@zxcvbn-ts/language-common": "^4.2.0",
+    "@zxcvbn-ts/language-en": "^4.1.2",
+    "fflate": "^0.8.3",
+    "file-type": "^22.3.0",
+    "hash-wasm": "^4.13.0",
+    "jose": "^6.2.19",
+    "jsqr": "^1.4.0",
+    "pdf-lib": "^1.17.1",
+    "pdfjs-dist": "^6.5.438",
+    "qrcode": "^1.5.4",
+    "reflect-metadata": "^0.2.2",
+    "shamir-secret-sharing": "^0.0.4",
+    "tldts": "^7.6.4"
   }
 }

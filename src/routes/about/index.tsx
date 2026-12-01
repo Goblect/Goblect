@@ -12,28 +12,27 @@ export default component$(() => {
           </div>
           <h1 class="page-title">What is Goblect?</h1>
           <p class="page-lead">
-            Goblect (formerly Gob Goblet) is a 100% client-side, zero-server privacy and
-            security suite built with Qwik and the Web Cryptography API. Everything executes
-            directly in your browser — your files and passwords never touch a remote server.
+            Goblect is a 100% client-side, zero-server privacy toolkit built with Qwik
+            and the Web Cryptography API. Everything executes directly in your browser
+            &mdash; your files and passwords never touch a remote server.
           </p>
         </div>
 
         <div style={{ display: 'flex', justifyContent: 'center', margin: '28px 0 36px' }}>
           <img
-            src="/assets/mascot/goblet.svg"
-            alt="Goblect mascot"
-            width={185}
-            height={185}
-            style={{ filter: 'drop-shadow(0 10px 28px rgba(74, 222, 128, 0.2))' }}
+            src="/assets/logo/goblect-logo.svg"
+            alt="Goblect logo"
+            width={140}
+            height={140}
           />
         </div>
 
         <section class="content-section">
           <p>
-            The Goblect identity draws inspiration from the biological goblet cell — a
+            The Goblect identity draws inspiration from the biological goblet cell &mdash; a
             protective cell that surrounds and shields delicate tissue. In the same spirit,
             Goblect wraps your digital offerings inside a double-layer <code>.gob</code>{' '}
-            protective shell and equips you with everyday local security utilities.
+            protective shell and equips you with everyday local security tools.
           </p>
         </section>
 
@@ -44,8 +43,8 @@ export default component$(() => {
             </div>
             <h3 class="feature-title">Pure Client-Side Execution</h3>
             <p class="feature-body">
-              No backend servers, no Cloudflare Workers, no cloud APIs. AES-256-GCM encryption,
-              key derivation, hashing, and metadata scrubbing happen strictly inside your device memory.
+              No backend servers or cloud APIs. AES-256-GCM encryption, key derivation,
+              hashing, and metadata removal happen strictly inside your device memory.
             </p>
           </div>
 
@@ -55,8 +54,9 @@ export default component$(() => {
             </div>
             <h3 class="feature-title">Complete Privacy Toolkit</h3>
             <p class="feature-body">
-              Beyond the <code>.gob</code> File Vault, Goblect includes a CSPRNG Password Generator,
-              Offline Strength Analyzer, File Hash Creator, Checksum Verifier, and Metadata Remover.
+              Alongside the <code>.gob</code> File Encryptor, Goblect includes a Password
+              Generator, Strength Analyzer, File Hash Creator, Checksum Verifier, and
+              Metadata Remover.
             </p>
           </div>
 
@@ -66,15 +66,49 @@ export default component$(() => {
             </div>
             <h3 class="feature-title">Open &amp; Auditable</h3>
             <p class="feature-body">
-              Built in TypeScript and Qwik with zero third-party cryptography blobs — relying on
-              your browser&apos;s native, hardware-accelerated Web Cryptography API.
+              Built in TypeScript and Qwik with zero third-party cryptography blobs &mdash;
+              relying on your browser&apos;s native, hardware-accelerated Web Cryptography API.
             </p>
           </div>
         </div>
 
+        <section class="content-section" style={{ marginTop: '48px' }}>
+          <h2>Frequently Asked Questions</h2>
+
+          <h3>Is Goblect free?</h3>
+          <p>Yes. Goblect is 100% free and open source.</p>
+
+          <h3>Does Goblect work completely offline?</h3>
+          <p>
+            Yes. Every tool &mdash; including <code>.gob</code> file encryption and
+            decryption, password generation, strength checking, hashing, checksum
+            verification, and metadata removal &mdash; runs locally in your browser with
+            zero server calls.
+          </p>
+
+          <h3>What happens if I forget my Pact Password?</h3>
+          <p>
+            The file cannot be recovered. Because there is no server, no account, and no
+            backdoor, Goblect considers an offering without its password permanent.
+          </p>
+
+          <h3>Report an Issue</h3>
+          <p>
+            Found a bug or want to suggest a feature? Visit{' '}
+            <a
+              href="https://github.com/Goblect/Goblect"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              GitHub
+            </a>{' '}
+            or email <a href="mailto:xensenx.dev@gmail.com">xensenx.dev@gmail.com</a>.
+          </p>
+        </section>
+
         <div style={{ textAlign: 'center', marginTop: '44px' }}>
-          <Link href="/pact/" class="action-btn" style={{ width: 'auto', display: 'inline-flex' }}>
-            Read the full story in The Pact
+          <Link href="/chronicles/" class="action-btn" style={{ width: 'auto', display: 'inline-flex' }}>
+            Read Goblect Chronicles
           </Link>
         </div>
       </div>
@@ -88,7 +122,7 @@ export const head: DocumentHead = {
     {
       name: 'description',
       content:
-        'Learn about Goblect, the 100% client-side privacy suite for file encryption, password auditing, hashing, checksums, and metadata removal.',
+        'Learn about Goblect, the 100% client-side privacy tools for file encryption, password auditing, hashing, checksums, and metadata removal.',
     },
   ],
 };

@@ -1,463 +1,665 @@
+import { $, component$, noSerialize, type NoSerialize, useSignal } from '@builder.io/qwik';
 import {
-  $,
-  component$,
-  noSerialize,
-  type NoSerialize,
-  useSignal,
-  useVisibleTask$,
-} from '@builder.io/qwik';
-import {
-  AlertTriangleIcon,
   DownloadIcon,
   EyeIcon,
   EyeOffIcon,
   FileIcon,
-  FolderIcon,
-  KeyIcon,
   LockIcon,
-  ShieldIcon,
   UnlockIcon,
   UploadIcon,
 } from '../icons/icons';
+import { CopyButton, StatusBanner } from '../ui/shared';
+import { GOBLECT_CONFIG } from '../../lib/config';
+import { formatBytes } from '../../lib/format';
 import {
-  GoblectError,
-  type GobOuterEnvelope,
-  isCryptoSupported,
-  isGobFile,
+  decryptTextLocally,
+  encryptTextLocally,
+  extractZipSafely,
+  packageFilesToZip,
   parseGobFile,
   protectFileLocally,
   retrieveFileLocally,
+  type GobPayloadKind,
 } from '../../lib/crypto';
-import {
-  formatBytes,
-  readFileAsUint8Array,
-  readFileSliceAsText,
-  triggerFileDownload,
-} from '../../lib/format';
-import { analyzePassword, generatePassword } from '../../lib/password';
 
-type VaultMode = 'protect' | 'retrieve' | null;
-type StatusKind = 'idle' | 'processing' | 'done' | 'error';
+type VaultTab = 'single' | 'archive' | 'text';
+
+interface UnwrappedMeta {
+  originalName: string;
+  timestamp: string | null;
+  kind: GobPayloadKind;
+  version: number;
+  isLegacyFormat?: boolean;
+}
 
 export const FileVaultTool = component$(() => {
-  const cryptoOk = useSignal(true);
-  const dragging = useSignal(false);
-  const busy = useSignal(false);
+  const activeTab = useSignal<VaultTab>('single');
 
-  const selectedFile = useSignal<NoSerialize<File> | null>(null);
-  const fileName = useSignal('');
-  const fileSize = useSignal(0);
+  const currentFile = useSignal<NoSerialize<File> | undefined>(undefined);
+  const currentFileName = useSignal('');
+  const currentFileSize = useSignal(0);
+  const currentMode = useSignal<'protect' | 'retrieve'>('protect');
+  const isDragOver = useSignal(false);
+  const fileMeta = useSignal<UnwrappedMeta | null>(null);
+  const singleDownload = useSignal<{
+    url: string;
+    name: string;
+    sizeLabel: string;
+  } | null>(null);
 
-  const mode = useSignal<VaultMode>(null);
-  const gobEnvelope = useSignal<NoSerialize<GobOuterEnvelope> | null>(null);
+  const archiveFiles = useSignal<NoSerialize<File[]> | undefined>(undefined);
+  const archiveSummary = useSignal<{ count: number; totalBytes: number; names: string[] }>({
+    count: 0,
+    totalBytes: 0,
+    names: [],
+  });
+  const extractedEntries = useSignal<Array<{ path: string; size: number; url: string }>>([]);
 
   const password = useSignal('');
   const showPassword = useSignal(false);
+  const showLegacyOpts = useSignal(false);
+  const legacyPepper = useSignal('');
+  const isBusy = useSignal(false);
+  const statusKind = useSignal<'idle' | 'processing' | 'done' | 'error'>('idle');
+  const statusText = useSignal('Select a file or paste text to begin.');
 
-  const statusKind = useSignal<StatusKind>('idle');
-  const statusText = useSignal(
-    'Offer any file for protection, or drop a .gob container to retrieve it',
-  );
+  const textMode = useSignal<'encrypt' | 'decrypt'>('encrypt');
+  const textInput = useSignal('');
+  const textOutput = useSignal('');
 
-  const retrievedMeta = useSignal<{ originalName: string; timestamp: string | null } | null>(
-    null,
-  );
-  const retrievedBlob = useSignal<NoSerialize<Blob> | null>(null);
-  const retrievedName = useSignal('');
-  const protectFinished = useSignal(false);
-
-  useVisibleTask$(() => {
-    cryptoOk.value = isCryptoSupported();
-  });
-
-  const handleFile$ = $(async (file: File | undefined | null) => {
-    if (!file || busy.value) return;
-
-    selectedFile.value = noSerialize(file);
-    fileName.value = file.name;
-    fileSize.value = file.size;
-    retrievedMeta.value = null;
-    retrievedBlob.value = null;
-    retrievedName.value = '';
-    protectFinished.value = false;
-    gobEnvelope.value = null;
-
-    statusKind.value = 'processing';
-    statusText.value = 'Examining your offering locally...';
-
-    let detected: VaultMode = 'protect';
-    let parsed: GobOuterEnvelope | null = null;
-
-    try {
-      const probe = await readFileSliceAsText(file, 2048);
-      if (isGobFile(probe)) {
-        detected = 'retrieve';
-        try {
-          const fullText = await readFileSliceAsText(file);
-          parsed = parseGobFile(fullText);
-        } catch (err) {
-          statusKind.value = 'error';
-          statusText.value =
-            err instanceof GoblectError
-              ? err.message
-              : 'This Goblect container appears to be damaged.';
-          mode.value = null;
-          return;
-        }
-      }
-    } catch {
-      detected = 'protect';
+  const revokeDownloads = $(() => {
+    if (singleDownload.value) {
+      URL.revokeObjectURL(singleDownload.value.url);
+      singleDownload.value = null;
     }
-
-    mode.value = detected;
-    gobEnvelope.value = parsed ? noSerialize(parsed) : null;
-    statusKind.value = 'idle';
-    statusText.value =
-      detected === 'protect'
-        ? 'Enter a Pact Password and seal your file locally'
-        : 'Enter the Pact Password used when this .gob container was created';
+    for (const entry of extractedEntries.value) {
+      URL.revokeObjectURL(entry.url);
+    }
+    extractedEntries.value = [];
   });
 
-  const handleReset$ = $(() => {
-    if (busy.value) return;
-    selectedFile.value = null;
-    fileName.value = '';
-    fileSize.value = 0;
-    mode.value = null;
-    gobEnvelope.value = null;
-    password.value = '';
-    showPassword.value = false;
-    retrievedMeta.value = null;
-    retrievedBlob.value = null;
-    retrievedName.value = '';
-    protectFinished.value = false;
+  const handleSingleFile = $(async (file: File) => {
+    await revokeDownloads();
+    if (file.size > GOBLECT_CONFIG.MAX_SINGLE_FILE_BYTES) {
+      statusKind.value = 'error';
+      statusText.value = `File exceeds safe single-file browser memory limit (${formatBytes(
+        GOBLECT_CONFIG.MAX_SINGLE_FILE_BYTES
+      )}).`;
+      return;
+    }
+    currentFile.value = noSerialize(file);
+    currentFileName.value = file.name;
+    currentFileSize.value = file.size;
+    fileMeta.value = null;
+    const isGob = file.name.toLowerCase().endsWith('.gob');
+    currentMode.value = isGob ? 'retrieve' : 'protect';
     statusKind.value = 'idle';
-    statusText.value =
-      'Offer any file for protection, or drop a .gob container to retrieve it';
+    statusText.value = isGob
+      ? 'Encrypted .gob file detected — ready to decrypt.'
+      : 'File loaded — ready to encrypt into .gob format.';
   });
 
-  const handleAction$ = $(async () => {
-    if (busy.value || !selectedFile.value || !mode.value) return;
-    busy.value = true;
+  const handleArchiveSelection = $(async (list: FileList | null) => {
+    if (!list || list.length === 0) return;
+    await revokeDownloads();
+    const files = Array.from(list);
+    const totalBytes = files.reduce((s, f) => s + f.size, 0);
+    if (files.length > GOBLECT_CONFIG.MAX_ARCHIVE_ENTRIES) {
+      statusKind.value = 'error';
+      statusText.value = `Too many files (${files.length}). Maximum is ${GOBLECT_CONFIG.MAX_ARCHIVE_ENTRIES} entries.`;
+      return;
+    }
+    if (totalBytes > GOBLECT_CONFIG.MAX_ARCHIVE_UNCOMPRESSED_BYTES) {
+      statusKind.value = 'error';
+      statusText.value = `Combined size (${formatBytes(
+        totalBytes
+      )}) exceeds the safe archive cap of ${formatBytes(GOBLECT_CONFIG.MAX_ARCHIVE_UNCOMPRESSED_BYTES)}.`;
+      return;
+    }
+    archiveFiles.value = noSerialize(files);
+    archiveSummary.value = {
+      count: files.length,
+      totalBytes,
+      names: files.map((f) => f.name),
+    };
+    statusKind.value = 'idle';
+    statusText.value = `${files.length} file(s) staged for encrypted archive packaging.`;
+  });
+
+  const runSingleProcess$ = $(async () => {
+    const file = currentFile.value;
+    if (!file || !password.value || isBusy.value) return;
+    await revokeDownloads();
+    isBusy.value = true;
+    statusKind.value = 'processing';
+    statusText.value = 'Running browser cryptography...';
 
     try {
-      if (mode.value === 'protect') {
-        statusKind.value = 'processing';
-        statusText.value = 'Reading file bytes in memory...';
-        const fileBytes = await readFileAsUint8Array(selectedFile.value);
-
-        const { gobBytes, gobFilename } = await protectFileLocally(
-          fileBytes,
-          fileName.value,
-          password.value,
-          (stage) => {
-            statusText.value = stage;
-          },
-        );
-
-        triggerFileDownload(gobBytes, gobFilename, 'application/octet-stream');
-        protectFinished.value = true;
-        password.value = '';
+      if (currentMode.value === 'protect') {
+        const buf = new Uint8Array(await file.arrayBuffer());
+        const result = await protectFileLocally(buf, file.name, password.value, (msg) => {
+          statusText.value = msg;
+        });
+        const blob = new Blob([result.gobBytes as BlobPart], {
+          type: 'application/octet-stream',
+        });
+        singleDownload.value = {
+          url: URL.createObjectURL(blob),
+          name: result.gobFilename,
+          sizeLabel: formatBytes(result.gobBytes.byteLength),
+        };
         statusKind.value = 'done';
-        statusText.value = `Goblect sealed your file locally. "${gobFilename}" is ready.`;
-      } else if (mode.value === 'retrieve' && gobEnvelope.value) {
-        statusKind.value = 'processing';
-        const res = await retrieveFileLocally(
-          gobEnvelope.value,
+        statusText.value = `Encrypted into .gob v${GOBLECT_CONFIG.GOB_VERSION} with AES-256-GCM + AAD.`;
+      } else {
+        const rawText = await file.text();
+        const envelope = parseGobFile(rawText);
+        const result = await retrieveFileLocally(
+          envelope,
           password.value,
-          (stage) => {
-            statusText.value = stage;
+          (msg) => {
+            statusText.value = msg;
           },
           (meta) => {
-            retrievedMeta.value = meta;
+            fileMeta.value = {
+              ...meta,
+              isLegacyFormat: envelope.isLegacyFormat,
+            };
           },
+          legacyPepper.value
         );
 
-        retrievedBlob.value = noSerialize(
-          new Blob([res.plainBytes as BlobPart], {
+        if (result.kind === 'archive') {
+          const entries = extractZipSafely(result.plainBytes);
+          extractedEntries.value = entries.map((entry) => ({
+            path: entry.path,
+            size: entry.size,
+            url: URL.createObjectURL(
+              new Blob([entry.bytes as BlobPart], { type: 'application/octet-stream' })
+            ),
+          }));
+          statusKind.value = 'done';
+          statusText.value = `Decrypted archive containing ${entries.length} file(s).`;
+        } else {
+          const outName =
+            result.originalName ||
+            file.name.replace(/\.gob$/i, '') ||
+            'decrypted_file';
+          const blob = new Blob([result.plainBytes as BlobPart], {
             type: 'application/octet-stream',
-          }),
-        );
-        retrievedName.value = res.originalName;
-        password.value = '';
-        statusKind.value = 'done';
-        statusText.value = `Offering retrieved locally. Download "${res.originalName}" below.`;
+          });
+          singleDownload.value = {
+            url: URL.createObjectURL(blob),
+            name: outName,
+            sizeLabel: formatBytes(result.plainBytes.byteLength),
+          };
+          statusKind.value = 'done';
+          statusText.value = 'File decrypted and authentication tag verified.';
+        }
       }
     } catch (err) {
       statusKind.value = 'error';
-      statusText.value =
-        err instanceof GoblectError
-          ? err.message
-          : 'An unexpected cryptographic error occurred.';
+      statusText.value = err instanceof Error ? err.message : 'Operation failed.';
     } finally {
-      busy.value = false;
+      isBusy.value = false;
     }
   });
 
-  const pwCheck = analyzePassword(password.value);
+  const runArchiveEncrypt$ = $(async () => {
+    const files = archiveFiles.value;
+    if (!files || files.length === 0 || !password.value || isBusy.value) return;
+    await revokeDownloads();
+    isBusy.value = true;
+    statusKind.value = 'processing';
+    statusText.value = 'Packaging ZIP archive locally...';
 
-  if (!cryptoOk.value) {
-    return (
-      <div class="card">
-        <div class="status-bar status-error" role="alert">
-          Goblect requires the Web Cryptography API (SubtleCrypto), which is unavailable in this browser context.
-        </div>
-      </div>
-    );
-  }
+    try {
+      const items: { name: string; bytes: Uint8Array }[] = [];
+      for (const f of files) {
+        items.push({ name: f.name, bytes: new Uint8Array(await f.arrayBuffer()) });
+      }
+      const zipBytes = packageFilesToZip(items);
+      const res = await protectFileLocally(
+        zipBytes,
+        'goblect-archive.zip',
+        password.value,
+        (msg) => {
+          statusText.value = msg;
+        },
+        'archive'
+      );
+      const blob = new Blob([res.gobBytes as BlobPart], {
+        type: 'application/octet-stream',
+      });
+      singleDownload.value = {
+        url: URL.createObjectURL(blob),
+        name: 'goblect-archive.gob',
+        sizeLabel: formatBytes(res.gobBytes.byteLength),
+      };
+      statusKind.value = 'done';
+      statusText.value = `Packaged and encrypted ${files.length} file(s) into a single .gob archive.`;
+    } catch (err) {
+      statusKind.value = 'error';
+      statusText.value = err instanceof Error ? err.message : 'Archive encryption failed.';
+    } finally {
+      isBusy.value = false;
+    }
+  });
+
+  const runTextProcess$ = $(async () => {
+    if (!textInput.value || !password.value || isBusy.value) return;
+    isBusy.value = true;
+    statusKind.value = 'processing';
+    statusText.value =
+      textMode.value === 'encrypt' ? 'Encrypting text...' : 'Decrypting text...';
+    try {
+      if (textMode.value === 'encrypt') {
+        textOutput.value = await encryptTextLocally(textInput.value, password.value);
+        statusKind.value = 'done';
+        statusText.value = 'Text encrypted into gobtext1: envelope (AES-256-GCM).';
+      } else {
+        const res = await decryptTextLocally(textInput.value, password.value);
+        textOutput.value = res.plaintext;
+        statusKind.value = 'done';
+        statusText.value = `Text decrypted and integrity verified (${res.iterations.toLocaleString()} PBKDF2 rounds).`;
+      }
+    } catch (err) {
+      statusKind.value = 'error';
+      statusText.value = err instanceof Error ? err.message : 'Text operation failed.';
+    } finally {
+      isBusy.value = false;
+    }
+  });
 
   return (
-    <div class="card">
-      <div class="tool-card-head">
-        <div>
-          <h2 class="tool-card-title">File Encryptor &amp; Decryptor</h2>
-          <p class="tool-card-sub">
-            Double-layer AES-256-GCM encryption &amp; PBKDF2-HMAC-SHA256 entirely in your browser.
-          </p>
-        </div>
-        <span class="local-badge">
-          <ShieldIcon /> .gob v2
-        </span>
+    <div class="tool-stack">
+      <div class="segmented" role="tablist" aria-label="Vault mode">
+        <button
+          type="button"
+          class={`segmented-btn ${activeTab.value === 'single' ? 'active' : ''}`}
+          onClick$={() => {
+            activeTab.value = 'single';
+          }}
+        >
+          Single File (.gob)
+        </button>
+        <button
+          type="button"
+          class={`segmented-btn ${activeTab.value === 'archive' ? 'active' : ''}`}
+          onClick$={() => {
+            activeTab.value = 'archive';
+          }}
+        >
+          Multi-File Archive (.gob)
+        </button>
+        <button
+          type="button"
+          class={`segmented-btn ${activeTab.value === 'text' ? 'active' : ''}`}
+          onClick$={() => {
+            activeTab.value = 'text';
+          }}
+        >
+          Text Encryption
+        </button>
       </div>
 
-      {/* Drop Zone */}
-      <div
-        class={{
-          'drop-zone': true,
-          'dz-over': dragging.value,
-          'dz-has-file': Boolean(selectedFile.value),
-        }}
-        role="region"
-        aria-label="File drop area"
-        onDragOver$={(e) => {
-          e.preventDefault();
-          dragging.value = true;
-        }}
-        onDragLeave$={() => {
-          dragging.value = false;
-        }}
-        onDrop$={async (e) => {
-          e.preventDefault();
-          dragging.value = false;
-          const files = e.dataTransfer?.files;
-          if (!files?.length) return;
-          if (files.length > 1) {
-            statusKind.value = 'error';
-            statusText.value = 'Please offer one file at a time.';
-            return;
-          }
-          await handleFile$(files[0]);
-        }}
-      >
-        <div class="dz-icon">
-          <UploadIcon />
-        </div>
-        <p class="dz-title">Offer your file for protection</p>
-        <p class="dz-sub">
-          Any file &rarr; <strong>protect</strong> &nbsp;&middot;&nbsp; <code>.gob</code> container &rarr; <strong>retrieve</strong>
-        </p>
+      <div class="tool-notice">
+        Browser memory caps: up to {formatBytes(GOBLECT_CONFIG.MAX_SINGLE_FILE_BYTES)} per single file
+        or {formatBytes(GOBLECT_CONFIG.MAX_ARCHIVE_UNCOMPRESSED_BYTES)} ({GOBLECT_CONFIG.MAX_ARCHIVE_ENTRIES}{' '}
+        entries max) per encrypted archive with zip-slip &amp; compression-ratio protection.
+      </div>
 
-        <div class="dz-or" aria-hidden="true">
-          or
-        </div>
-
-        <label class="file-select-btn" style={{ cursor: busy.value ? 'not-allowed' : 'pointer' }}>
-          <FolderIcon />
-          Browse file
-          <input
-            type="file"
-            class="hidden"
-            disabled={busy.value}
-            onChange$={async (e) => {
-              const input = e.target as HTMLInputElement;
-              const file = input.files?.[0];
-              await handleFile$(file);
-              input.value = '';
+      {activeTab.value === 'single' && (
+        <div class="tool-stack">
+          <div
+            class={`drop-zone ${isDragOver.value ? 'dz-over' : ''} ${
+              currentFileName.value ? 'dz-has-file' : ''
+            }`}
+            onDragOver$={(e) => {
+              e.preventDefault();
+              isDragOver.value = true;
             }}
-          />
-        </label>
-      </div>
-
-      {/* File Info */}
-      {selectedFile.value && (
-        <div class="file-info" role="status" aria-live="polite">
-          <div class="file-info-icon">
-            <FileIcon />
-          </div>
-          <div class="file-info-body">
-            <div class="file-info-name" title={fileName.value}>
-              {fileName.value}
-            </div>
-            <div class="file-info-size">{formatBytes(fileSize.value)}</div>
-          </div>
-        </div>
-      )}
-
-      {/* Mode Badge */}
-      {mode.value && (
-        <div class="mode-section">
-          <span
-            class={{
-              'mode-badge': true,
-              'mode-protect': mode.value === 'protect',
-              'mode-retrieve': mode.value === 'retrieve',
+            onDragLeave$={() => {
+              isDragOver.value = false;
+            }}
+            onDrop$={(e) => {
+              e.preventDefault();
+              isDragOver.value = false;
+              const f = e.dataTransfer?.files?.[0];
+              if (f) handleSingleFile(f);
             }}
           >
-            {mode.value === 'protect' ? 'Protection Mode (Encrypt)' : 'Retrieval Mode (Decrypt)'}
-          </span>
+            <div class="dz-icon">
+              <UploadIcon />
+            </div>
+            <div class="dz-title">
+              {currentFileName.value || 'Drop a file or encrypted .gob container here'}
+            </div>
+            <div class="dz-sub">
+              Uses AES-256-GCM with AAD-bound headers &amp; PBKDF2-SHA-256 (
+              {GOBLECT_CONFIG.INNER_KDF_ITERATIONS.toLocaleString()} inner rounds).
+            </div>
+            <div class="dz-or">or</div>
+            <label class="file-select-btn">
+              <UploadIcon />
+              <span>Choose File</span>
+              <input
+                type="file"
+                class="hidden"
+                onChange$={(_, el) => {
+                  const f = el.files?.[0];
+                  if (f) handleSingleFile(f);
+                }}
+              />
+            </label>
+          </div>
 
-          {mode.value === 'protect' && !protectFinished.value && (
-            <button
-              type="button"
-              class="secondary-btn"
-              onClick$={() => {
-                const res = generatePassword({
-                  mode: 'random',
-                  length: 20,
-                  uppercase: true,
-                  lowercase: true,
-                  numbers: true,
-                  symbols: true,
-                  excludeAmbiguous: true,
-                  wordCount: 5,
-                  separator: '-',
-                  capitalizeWords: true,
-                  includeNumberInPhrase: true,
-                });
-                password.value = res.password;
-                showPassword.value = true;
-              }}
-            >
-              <KeyIcon /> Auto-generate strong password
-            </button>
+          {currentFileName.value && (
+            <div class="file-info">
+              <div class="file-info-icon">
+                <FileIcon />
+              </div>
+              <div class="file-info-body">
+                <div class="file-info-name">{currentFileName.value}</div>
+                <div class="file-info-size">{formatBytes(currentFileSize.value)}</div>
+              </div>
+              <span
+                class={`mode-badge ${
+                  currentMode.value === 'protect' ? 'mode-protect' : 'mode-retrieve'
+                }`}
+              >
+                {currentMode.value === 'protect' ? 'Encrypt (.gob v2)' : 'Decrypt'}
+              </span>
+            </div>
+          )}
+
+          {fileMeta.value && (
+            <div class="gob-meta-card">
+              <div class="gob-meta-row">
+                <span class="gob-meta-key">Format Version</span>
+                <span class="gob-meta-val">
+                  {fileMeta.value.isLegacyFormat
+                    ? 'Legacy Gob-Goblet v1'
+                    : `.gob v${fileMeta.value.version} (${fileMeta.value.kind})`}
+                </span>
+              </div>
+              <div class="gob-meta-row">
+                <span class="gob-meta-key">Original Filename</span>
+                <span class="gob-meta-val">{fileMeta.value.originalName || 'Unnamed'}</span>
+              </div>
+            </div>
           )}
         </div>
       )}
 
-      {/* .gob Meta Card */}
-      {retrievedMeta.value && (
-        <div class="gob-meta-card">
-          <div class="gob-meta-label-row">Goblect Container Metadata</div>
-          <div class="gob-meta-row">
-            <span class="gob-meta-key">Original file</span>
-            <span class="gob-meta-val">{retrievedMeta.value.originalName}</span>
+      {activeTab.value === 'archive' && (
+        <div class="tool-stack">
+          <div class={`drop-zone ${archiveSummary.value.count > 0 ? 'dz-has-file' : ''}`}>
+            <div class="dz-icon">
+              <UploadIcon />
+            </div>
+            <div class="dz-title">
+              {archiveSummary.value.count > 0
+                ? `${archiveSummary.value.count} file(s) staged (${formatBytes(
+                    archiveSummary.value.totalBytes
+                  )})`
+                : 'Select multiple files to bundle into a single encrypted .gob archive'}
+            </div>
+            <div class="dz-sub">
+              Filenames stay encrypted inside the authenticated inner header.
+            </div>
+            <div class="dz-or">choose files</div>
+            <label class="file-select-btn">
+              <UploadIcon />
+              <span>Select Multiple Files</span>
+              <input
+                type="file"
+                multiple
+                class="hidden"
+                onChange$={(_, el) => {
+                  handleArchiveSelection(el.files);
+                }}
+              />
+            </label>
           </div>
-          <div class="gob-meta-row">
-            <span class="gob-meta-key">Protected on</span>
-            <span class="gob-meta-val">
-              {retrievedMeta.value.timestamp
-                ? new Date(retrievedMeta.value.timestamp).toLocaleString()
-                : 'Unknown'}
-            </span>
+          {archiveSummary.value.names.length > 0 && (
+            <div class="chip-row">
+              {archiveSummary.value.names.slice(0, 12).map((n) => (
+                <span key={n} class="chip">
+                  {n}
+                </span>
+              ))}
+              {archiveSummary.value.names.length > 12 && (
+                <span class="chip">+{archiveSummary.value.names.length - 12} more</span>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {activeTab.value === 'text' && (
+        <div class="tool-stack">
+          <div class="segmented">
+            <button
+              type="button"
+              class={`segmented-btn ${textMode.value === 'encrypt' ? 'active' : ''}`}
+              onClick$={() => {
+                textMode.value = 'encrypt';
+              }}
+            >
+              Encrypt Text
+            </button>
+            <button
+              type="button"
+              class={`segmented-btn ${textMode.value === 'decrypt' ? 'active' : ''}`}
+              onClick$={() => {
+                textMode.value = 'decrypt';
+              }}
+            >
+              Decrypt gobtext1:
+            </button>
+          </div>
+          <div>
+            <label class="field-label" for="vault-text-input">
+              {textMode.value === 'encrypt' ? 'Plaintext Message' : 'Encrypted Token (gobtext1:...)'}
+            </label>
+            <textarea
+              id="vault-text-input"
+              class="text-area mono"
+              placeholder={
+                textMode.value === 'encrypt'
+                  ? 'Type or paste sensitive text...'
+                  : 'Paste gobtext1:... payload'
+              }
+              value={textInput.value}
+              onInput$={(_, el) => {
+                textInput.value = el.value;
+              }}
+            />
           </div>
         </div>
       )}
 
-      {/* Password Input */}
-      {mode.value && !protectFinished.value && !retrievedBlob.value && (
-        <>
-          <div class="divider" />
-          <div>
-            <label class="field-label" for="vault-password-input">
-              Pact Password
-            </label>
-            <div class="pw-field">
+      <div>
+        <label class="field-label" for="vault-password">
+          Passphrase
+        </label>
+        <div class="pw-field">
+          <input
+            id="vault-password"
+            type={showPassword.value ? 'text' : 'password'}
+            class="text-input mono with-toggle"
+            placeholder="Enter strong passphrase..."
+            autocomplete="off"
+            spellcheck={false}
+            value={password.value}
+            onInput$={(_, el) => {
+              password.value = el.value;
+            }}
+          />
+          <button
+            type="button"
+            class="password-toggle"
+            aria-label={showPassword.value ? 'Hide passphrase' : 'Show passphrase'}
+            onClick$={() => {
+              showPassword.value = !showPassword.value;
+            }}
+          >
+            {showPassword.value ? <EyeOffIcon /> : <EyeIcon />}
+          </button>
+        </div>
+      </div>
+
+      {activeTab.value === 'single' && currentMode.value === 'retrieve' && (
+        <div>
+          <button
+            type="button"
+            class="advanced-toggle"
+            onClick$={() => {
+              showLegacyOpts.value = !showLegacyOpts.value;
+            }}
+          >
+            {showLegacyOpts.value ? '▾' : '▸'} Advanced / Legacy Decryption Options
+          </button>
+          {showLegacyOpts.value && (
+            <div class="advanced-panel" style={{ marginTop: '8px' }}>
+              <label class="field-label" for="legacy-pepper">
+                Optional Legacy Secret Pepper (only needed for legacy Gob-Goblet containers configured
+                with a server pepper)
+              </label>
               <input
-                id="vault-password-input"
-                type={showPassword.value ? 'text' : 'password'}
-                class="text-input mono with-toggle"
-                placeholder={
-                  mode.value === 'protect'
-                    ? 'Enter a strong Pact Password to seal this file'
-                    : 'Enter the Pact Password used to protect this file'
-                }
-                autocomplete="new-password"
-                spellcheck={false}
-                value={password.value}
+                id="legacy-pepper"
+                type="password"
+                class="text-input mono"
+                placeholder="Leave blank for standard .gob / Gob-Goblet files"
+                autocomplete="off"
+                value={legacyPepper.value}
                 onInput$={(_, el) => {
-                  password.value = el.value;
+                  legacyPepper.value = el.value;
                 }}
               />
-              <button
-                type="button"
-                class="password-toggle"
-                aria-label={showPassword.value ? 'Hide password' : 'Show password'}
-                onClick$={() => {
-                  showPassword.value = !showPassword.value;
-                }}
-              >
-                {showPassword.value ? <EyeOffIcon /> : <EyeIcon />}
-              </button>
             </div>
+          )}
+        </div>
+      )}
 
-            {password.value.length === 0 ? (
-              <p class="pw-warn" role="alert">
-                <AlertTriangleIcon />
-                No password entered yet &mdash; enter a strong password before sealing.
-              </p>
-            ) : (
-              mode.value === 'protect' && (
-                <div class="chip-row">
-                  <span class={{ chip: true, ok: pwCheck.score >= 65 }}>
-                    Strength: {pwCheck.rating} ({pwCheck.entropyBits} bits)
-                  </span>
-                </div>
-              )
-            )}
-          </div>
-
+      <div class="tool-btn-row">
+        {activeTab.value === 'single' && (
           <button
             type="button"
             class="action-btn"
-            disabled={busy.value || !selectedFile.value}
-            onClick$={handleAction$}
+            disabled={!currentFileName.value || !password.value || isBusy.value}
+            onClick$={runSingleProcess$}
           >
-            {mode.value === 'protect' ? <LockIcon /> : <UnlockIcon />}
-            {mode.value === 'protect' ? 'Seal & Download .gob' : 'Retrieve Original File'}
+            {currentMode.value === 'protect' ? <LockIcon /> : <UnlockIcon />}
+            <span>{currentMode.value === 'protect' ? 'Encrypt File' : 'Decrypt File'}</span>
           </button>
-        </>
-      )}
+        )}
 
-      {/* Download Card (Decrypt Ready) */}
-      {retrievedBlob.value && (
-        <div class="download-card" aria-live="polite">
-          <div class="download-card-label">Offering Retrieved Locally</div>
+        {activeTab.value === 'archive' && (
+          <button
+            type="button"
+            class="action-btn"
+            disabled={archiveSummary.value.count === 0 || !password.value || isBusy.value}
+            onClick$={runArchiveEncrypt$}
+          >
+            <LockIcon />
+            <span>Encrypt Archive (.gob v2)</span>
+          </button>
+        )}
+
+        {activeTab.value === 'text' && (
+          <button
+            type="button"
+            class="action-btn"
+            disabled={!textInput.value || !password.value || isBusy.value}
+            onClick$={runTextProcess$}
+          >
+            {textMode.value === 'encrypt' ? <LockIcon /> : <UnlockIcon />}
+            <span>{textMode.value === 'encrypt' ? 'Encrypt Text' : 'Decrypt Text'}</span>
+          </button>
+        )}
+
+        <button
+          type="button"
+          class="reset-btn"
+          onClick$={async () => {
+            await revokeDownloads();
+            currentFile.value = undefined;
+            currentFileName.value = '';
+            currentFileSize.value = 0;
+            fileMeta.value = null;
+            archiveFiles.value = undefined;
+            archiveSummary.value = { count: 0, totalBytes: 0, names: [] };
+            password.value = '';
+            legacyPepper.value = '';
+            textInput.value = '';
+            textOutput.value = '';
+            statusKind.value = 'idle';
+            statusText.value = 'Cleared files, passphrases, and outputs from memory.';
+          }}
+        >
+          Wipe Workspace
+        </button>
+      </div>
+
+      <StatusBanner kind={statusKind.value} message={statusText.value} />
+
+      {singleDownload.value && (
+        <div class="download-card">
+          <div class="download-card-label">Ready for Download</div>
           <div class="download-file-row">
             <div class="download-file-icon">
               <FileIcon />
             </div>
-            <span class="download-filename">{retrievedName.value}</span>
+            <div class="download-filename">{singleDownload.value.name}</div>
+            <span class="chip">{singleDownload.value.sizeLabel}</span>
+            <a
+              href={singleDownload.value.url}
+              download={singleDownload.value.name}
+              class="download-btn"
+            >
+              <DownloadIcon />
+              <span>Save File</span>
+            </a>
           </div>
-          <button
-            type="button"
-            class="download-btn"
-            onClick$={() => {
-              if (!retrievedBlob.value || !retrievedName.value) return;
-              triggerFileDownload(retrievedBlob.value, retrievedName.value);
-            }}
-          >
-            <DownloadIcon />
-            Download {retrievedName.value}
-          </button>
         </div>
       )}
 
-      {selectedFile.value && (
-        <button
-          type="button"
-          class="reset-btn"
-          disabled={busy.value}
-          onClick$={handleReset$}
-        >
-          Start over with another file
-        </button>
+      {extractedEntries.value.length > 0 && (
+        <div class="download-card">
+          <div class="download-card-label">
+            Extracted Archive Entries ({extractedEntries.value.length})
+          </div>
+          <div class="findings-list" style={{ marginTop: '10px' }}>
+            {extractedEntries.value.map((entry) => (
+              <div key={entry.path} class="download-file-row">
+                <div class="download-filename">{entry.path}</div>
+                <span class="chip">{formatBytes(entry.size)}</span>
+                <a
+                  href={entry.url}
+                  download={entry.path.split('/').pop() || 'file'}
+                  class="download-btn"
+                >
+                  <DownloadIcon />
+                  <span>Save</span>
+                </a>
+              </div>
+            ))}
+          </div>
+        </div>
       )}
 
-      {/* Status Bar */}
-      <div class={`status-bar status-${statusKind.value}`} role="status" aria-live="polite">
-        {statusKind.value === 'processing' && <div class="spinner" aria-hidden="true" />}
-        <span>{statusText.value}</span>
-      </div>
+      {activeTab.value === 'text' && textOutput.value && (
+        <div class="tool-stack">
+          <div class="tool-btn-row" style={{ justifyContent: 'space-between' }}>
+            <span class="field-label" style={{ margin: 0 }}>
+              Result
+            </span>
+            <CopyButton value={textOutput.value} label="Copy Output" />
+          </div>
+          <div class="code-block-box">{textOutput.value}</div>
+        </div>
+      )}
     </div>
   );
 });

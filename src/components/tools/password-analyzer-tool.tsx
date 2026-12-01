@@ -1,162 +1,208 @@
-import { component$, useSignal } from '@builder.io/qwik';
-import { AlertTriangleIcon, CheckIcon, EyeIcon, EyeOffIcon } from '../icons/icons';
-import { analyzePassword } from '../../lib/password';
+import { $, component$, useSignal } from '@builder.io/qwik';
+import { EyeIcon, EyeOffIcon } from '../icons/icons';
+import { StatusBanner } from '../ui/shared';
+import {
+  analyzePassword,
+  analyzePasswordSync,
+  loadZxcvbnAnalyzer,
+  type PasswordAnalysis,
+} from '../../lib/password';
+
+const RATING_COLORS: Record<PasswordAnalysis['rating'], string> = {
+  Critical: '#ef4444',
+  Weak: '#f97316',
+  Fair: '#f59e0b',
+  Strong: '#22c55e',
+  'Vault-Grade': '#4ade80',
+};
 
 export const PasswordAnalyzerTool = component$(() => {
-  const input = useSignal('');
-  const visible = useSignal(false);
+  const mode = useSignal<'single' | 'compare'>('single');
+  const passwordA = useSignal('');
+  const passwordB = useSignal('');
+  const showA = useSignal(false);
+  const showB = useSignal(false);
+  const zxcvbnLoaded = useSignal(false);
+  const resultA = useSignal<PasswordAnalysis | null>(null);
+  const resultB = useSignal<PasswordAnalysis | null>(null);
 
-  const analysis = analyzePassword(input.value);
+  const runAnalysis$ = $(async (a: string, b: string) => {
+    resultA.value = a ? analyzePasswordSync(a) : null;
+    resultB.value = b ? analyzePasswordSync(b) : null;
+    if (!zxcvbnLoaded.value && (a || b)) {
+      await loadZxcvbnAnalyzer();
+      zxcvbnLoaded.value = true;
+      resultA.value = a ? await analyzePassword(a) : null;
+      resultB.value = b ? await analyzePassword(b) : null;
+    } else if (zxcvbnLoaded.value) {
+      resultA.value = a ? await analyzePassword(a) : null;
+      resultB.value = b ? await analyzePassword(b) : null;
+    }
+  });
 
-  const meterColor =
-    analysis.score >= 85
-      ? '#4ade80'
-      : analysis.score >= 65
-        ? '#38bdf8'
-        : analysis.score >= 45
-          ? '#fbbf24'
-          : '#f87171';
+  const renderPanel = (label: string, res: PasswordAnalysis) => {
+    const color = RATING_COLORS[res.rating];
+    return (
+      <div class="card" style={{ padding: '16px' }}>
+        <div class="tool-btn-row" style={{ justifyContent: 'space-between', marginBottom: '10px' }}>
+          <strong>{label}</strong>
+          <span class="chip ok" style={{ color, borderColor: color }}>
+            {res.rating} (zxcvbn {res.zxcvbnScore}/4)
+          </span>
+        </div>
+        <div class="meter-track" style={{ marginBottom: '12px' }}>
+          <div
+            class="meter-fill"
+            style={{
+              width: `${Math.max(8, res.score)}%`,
+              background: color,
+            }}
+          />
+        </div>
+        <div class="stats-grid" style={{ marginBottom: '12px' }}>
+          <div class="stat-box">
+            <div class="stat-label">Math / Shannon Entropy</div>
+            <div class="stat-value">
+              {res.mathEntropyBits} / {res.shannonBits} bits
+            </div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-label">Length / Pool</div>
+            <div class="stat-value">
+              {res.length} chars / {res.poolSize}
+            </div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-label">Offline Slow KDF (1e4/s)</div>
+            <div class="stat-value">{res.crackTimes.offlineSlowKdf}</div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-label">Online Throttled</div>
+            <div class="stat-value">{res.crackTimes.onlineThrottled}</div>
+          </div>
+        </div>
+        <div class="chip-row" style={{ marginBottom: '10px' }}>
+          <span class={`chip ${res.classes.lowercase ? 'ok' : ''}`}>Lowercase</span>
+          <span class={`chip ${res.classes.uppercase ? 'ok' : ''}`}>Uppercase</span>
+          <span class={`chip ${res.classes.digits ? 'ok' : ''}`}>Digits</span>
+          <span class={`chip ${res.classes.symbols ? 'ok' : ''}`}>Symbols</span>
+          {res.classes.spacesOrUnicode && <span class="chip ok">Spaces / Unicode</span>}
+        </div>
+        <div class="findings-list">
+          {res.warnings.map((w) => (
+            <div key={w} class="finding-item medium">
+              <div class="finding-detail">{w}</div>
+            </div>
+          ))}
+          {res.suggestions.map((s) => (
+            <div key={s} class="finding-item">
+              <div class="finding-detail">{s}</div>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  };
 
   return (
-    <div class="card">
-      <div class="tool-card-head">
-        <div>
-          <h2 class="tool-card-title">Password Strength Analyzer</h2>
-          <p class="tool-card-sub">
-            100% offline entropy, pattern detection, and crack-time audit. Nothing is ever sent or logged.
-          </p>
-        </div>
-        <span class="local-badge">Offline Audit</span>
+    <div class="tool-stack">
+      <div class="segmented">
+        <button
+          type="button"
+          class={`segmented-btn ${mode.value === 'single' ? 'active' : ''}`}
+          onClick$={() => {
+            mode.value = 'single';
+          }}
+        >
+          Analyze Password
+        </button>
+        <button
+          type="button"
+          class={`segmented-btn ${mode.value === 'compare' ? 'active' : ''}`}
+          onClick$={() => {
+            mode.value = 'compare';
+          }}
+        >
+          Compare Two Passwords
+        </button>
       </div>
 
       <div>
-        <label class="field-label" for="analyzer-pw-input">
-          Test a Password or Passphrase
+        <label class="field-label" for="analyze-pw-a">
+          {mode.value === 'compare' ? 'Password A' : 'Candidate Password'}
         </label>
         <div class="pw-field">
           <input
-            id="analyzer-pw-input"
-            type={visible.value ? 'text' : 'password'}
+            id="analyze-pw-a"
+            type={showA.value ? 'text' : 'password'}
             class="text-input mono with-toggle"
-            placeholder="Type or paste a password to inspect locally..."
-            spellcheck={false}
+            placeholder="Type or paste password to inspect locally..."
             autocomplete="off"
-            value={input.value}
+            spellcheck={false}
+            value={passwordA.value}
             onInput$={(_, el) => {
-              input.value = el.value;
+              passwordA.value = el.value;
+              runAnalysis$(el.value, passwordB.value);
             }}
           />
           <button
             type="button"
             class="password-toggle"
-            aria-label={visible.value ? 'Hide password' : 'Show password'}
+            aria-label={showA.value ? 'Hide password' : 'Show password'}
             onClick$={() => {
-              visible.value = !visible.value;
+              showA.value = !showA.value;
             }}
           >
-            {visible.value ? <EyeOffIcon /> : <EyeIcon />}
+            {showA.value ? <EyeOffIcon /> : <EyeIcon />}
           </button>
         </div>
       </div>
 
-      {/* Meter */}
-      <div class="meter-track" role="progressbar" aria-valuenow={analysis.score} aria-valuemin={0} aria-valuemax={100}>
-        <div
-          class="meter-fill"
-          style={{
-            width: `${analysis.score}%`,
-            background: meterColor,
-          }}
-        />
-      </div>
-
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.88rem' }}>
-        <span>
-          Verdict:{' '}
-          <strong style={{ color: meterColor }}>
-            {input.value.length === 0 ? 'Waiting for input' : analysis.rating}
-          </strong>
-        </span>
-        <span style={{ color: 'var(--text-2)' }}>Score: {analysis.score} / 100</span>
-      </div>
-
-      {/* Character Classes */}
-      <div class="chip-row">
-        <span class={{ chip: true, ok: analysis.classes.lowercase }}>Lowercase (a&ndash;z)</span>
-        <span class={{ chip: true, ok: analysis.classes.uppercase }}>Uppercase (A&ndash;Z)</span>
-        <span class={{ chip: true, ok: analysis.classes.digits }}>Digits (0&ndash;9)</span>
-        <span class={{ chip: true, ok: analysis.classes.symbols }}>Symbols</span>
-        <span class={{ chip: true, ok: analysis.length >= 12 }}>12+ chars</span>
-      </div>
-
-      {/* Metrics & Crack Time Estimates */}
-      <div class="stats-grid">
-        <div class="stat-box">
-          <div class="stat-label">Effective / Shannon Entropy</div>
-          <div class="stat-value">
-            {analysis.entropyBits} bits{' '}
-            <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)', fontWeight: 500 }}>
-              (Shannon: {analysis.shannonBits})
-            </span>
+      {mode.value === 'compare' && (
+        <div>
+          <label class="field-label" for="analyze-pw-b">
+            Password B
+          </label>
+          <div class="pw-field">
+            <input
+              id="analyze-pw-b"
+              type={showB.value ? 'text' : 'password'}
+              class="text-input mono with-toggle"
+              placeholder="Enter second password to compare..."
+              autocomplete="off"
+              spellcheck={false}
+              value={passwordB.value}
+              onInput$={(_, el) => {
+                passwordB.value = el.value;
+                runAnalysis$(passwordA.value, el.value);
+              }}
+            />
+            <button
+              type="button"
+              class="password-toggle"
+              aria-label={showB.value ? 'Hide password B' : 'Show password B'}
+              onClick$={() => {
+                showB.value = !showB.value;
+              }}
+            >
+              {showB.value ? <EyeOffIcon /> : <EyeIcon />}
+            </button>
           </div>
-        </div>
-        <div class="stat-box">
-          <div class="stat-label">Length / Unique Chars</div>
-          <div class="stat-value">
-            {analysis.length} chars / {analysis.uniqueChars} unique
-          </div>
-        </div>
-        <div class="stat-box">
-          <div class="stat-label">Offline Fast Hash (GPU Rig)</div>
-          <div class="stat-value">{input.value ? analysis.crackTimes.offlineFastGpu : '—'}</div>
-        </div>
-        <div class="stat-box">
-          <div class="stat-label">Offline Slow KDF (PBKDF2/Argon2)</div>
-          <div class="stat-value">{input.value ? analysis.crackTimes.offlineSlowKdf : '—'}</div>
-        </div>
-        <div class="stat-box">
-          <div class="stat-label">Online Unthrottled (10/sec)</div>
-          <div class="stat-value">{input.value ? analysis.crackTimes.onlineUnthrottled : '—'}</div>
-        </div>
-        <div class="stat-box">
-          <div class="stat-label">Online Throttled (100/hr)</div>
-          <div class="stat-value">{input.value ? analysis.crackTimes.onlineThrottled : '—'}</div>
-        </div>
-      </div>
-
-      {/* Warnings */}
-      {analysis.warnings.length > 0 && (
-        <div class="findings-list">
-          <span class="field-label" style={{ marginBottom: 0 }}>
-            Detected Weaknesses
-          </span>
-          {analysis.warnings.map((w, i) => (
-            <div key={i} class="finding-item high" style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-              <span style={{ color: 'var(--danger)', display: 'flex', width: '16px', flexShrink: 0 }}>
-                <AlertTriangleIcon />
-              </span>
-              <span>{w}</span>
-            </div>
-          ))}
         </div>
       )}
 
-      {/* Suggestions */}
-      {analysis.suggestions.length > 0 && (
-        <div class="findings-list">
-          <span class="field-label" style={{ marginBottom: 0 }}>
-            Recommendations
-          </span>
-          {analysis.suggestions.map((s, i) => (
-            <div key={i} class="finding-item" style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-              <span style={{ color: 'var(--brand)', display: 'flex', width: '16px', flexShrink: 0 }}>
-                <CheckIcon />
-              </span>
-              <span>{s}</span>
-            </div>
-          ))}
-        </div>
-      )}
+      <StatusBanner
+        kind={resultA.value ? 'done' : 'idle'}
+        message={
+          zxcvbnLoaded.value
+            ? 'Deep zxcvbn dictionary & pattern engine active locally (0 network calls).'
+            : 'Analyzes purely in memory — nothing is saved or transmitted.'
+        }
+      />
+
+      {resultA.value &&
+        renderPanel(mode.value === 'compare' ? 'Password A' : 'Strength Report', resultA.value)}
+      {mode.value === 'compare' && resultB.value && renderPanel('Password B', resultB.value)}
     </div>
   );
 });

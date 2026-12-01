@@ -1,283 +1,234 @@
 import { $, component$, noSerialize, type NoSerialize, useSignal } from '@builder.io/qwik';
+import { DownloadIcon, EyeOffIcon, FileIcon, UploadIcon } from '../icons/icons';
+import { StatusBanner } from '../ui/shared';
+import { formatBytes } from '../../lib/format';
 import {
-  CheckIcon,
-  DownloadIcon,
-  EraserIcon,
-  FileIcon,
-  FolderIcon,
-  UploadIcon,
-} from '../icons/icons';
-import {
-  formatBytes,
-  readFileAsUint8Array,
-  triggerFileDownload,
-} from '../../lib/format';
-import {
+  cleanFileMetadata,
   inspectFileMetadata,
-  type MetadataReport,
-  removeFileMetadata,
-  type ScrubResult,
+  type MetadataAnalysisResult,
+  type MetadataCategory,
+  type MetadataCleanResult,
 } from '../../lib/metadata';
 
 export const MetadataRemoverTool = component$(() => {
-  const dragging = useSignal(false);
-  const busy = useSignal(false);
-
-  const selectedFile = useSignal<NoSerialize<File> | null>(null);
-  const rawBytes = useSignal<NoSerialize<Uint8Array> | null>(null);
+  const fileSig = useSignal<NoSerialize<File> | undefined>(undefined);
+  const fileBytes = useSignal<NoSerialize<Uint8Array> | undefined>(undefined);
   const fileName = useSignal('');
-  const fileMime = useSignal('');
+  const analysis = useSignal<MetadataAnalysisResult | null>(null);
+  const selectedCats = useSignal<MetadataCategory[]>([]);
+  const cleanResult = useSignal<MetadataCleanResult | null>(null);
+  const downloadUrl = useSignal('');
+  const statusKind = useSignal<'idle' | 'processing' | 'done' | 'error'>('idle');
+  const statusText = useSignal(
+    'Select a JPEG, PNG, WebP, TIFF, SVG, MP3, or PDF file to inspect metadata.'
+  );
 
-  const report = useSignal<MetadataReport | null>(null);
-  const preferCanvas = useSignal(false);
-  const keepIccProfile = useSignal(false);
-
-  const scrubResult = useSignal<NoSerialize<ScrubResult> | null>(null);
-  const cleanedFindingsCount = useSignal(0);
-  const cleanedSize = useSignal(0);
-  const cleanedName = useSignal('');
-  const cleanedMethod = useSignal<'lossless' | 'canvas'>('lossless');
-  const removedCount = useSignal(0);
-  const errorMsg = useSignal('');
-
-  const inspectSelected$ = $(async (file: File | undefined | null) => {
-    if (!file || busy.value) return;
-    busy.value = true;
-    errorMsg.value = '';
-    scrubResult.value = null;
-
+  const loadFile$ = $(async (file: File) => {
+    if (downloadUrl.value) {
+      URL.revokeObjectURL(downloadUrl.value);
+      downloadUrl.value = '';
+    }
+    cleanResult.value = null;
+    statusKind.value = 'processing';
+    statusText.value = `Inspecting ${file.name}...`;
     try {
-      const bytes = await readFileAsUint8Array(file);
-      selectedFile.value = noSerialize(file);
-      rawBytes.value = noSerialize(bytes);
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const res = await inspectFileMetadata(bytes, file.name);
+      fileSig.value = noSerialize(file);
+      fileBytes.value = noSerialize(bytes);
       fileName.value = file.name;
-      fileMime.value = file.type;
-      report.value = inspectFileMetadata(bytes, file.name, file.type);
-    } catch {
-      errorMsg.value = 'Could not read this file for metadata inspection.';
-    } finally {
-      busy.value = false;
+      analysis.value = res;
+      selectedCats.value = [...res.categoriesPresent];
+      statusKind.value = 'done';
+      statusText.value = `Detected ${res.format}: ${res.findings.length} metadata item(s) across ${res.categoriesPresent.length} categories.`;
+    } catch (err) {
+      statusKind.value = 'error';
+      statusText.value = err instanceof Error ? err.message : 'Inspection failed.';
     }
   });
 
-  const runScrub$ = $(async () => {
-    if (!rawBytes.value || !report.value || busy.value) return;
-    busy.value = true;
-    errorMsg.value = '';
+  const toggleCategory$ = $((cat: MetadataCategory) => {
+    if (selectedCats.value.includes(cat)) {
+      selectedCats.value = selectedCats.value.filter((c) => c !== cat);
+    } else {
+      selectedCats.value = [...selectedCats.value, cat];
+    }
+  });
 
+  const runClean$ = $(async () => {
+    const bytes = fileBytes.value;
+    if (!bytes || !fileName.value) return;
+    if (downloadUrl.value) {
+      URL.revokeObjectURL(downloadUrl.value);
+      downloadUrl.value = '';
+    }
+    statusKind.value = 'processing';
+    statusText.value = 'Removing selected metadata categories...';
     try {
-      const res = await removeFileMetadata(
-        rawBytes.value,
-        fileName.value,
-        fileMime.value,
-        {
-          preferCanvas: preferCanvas.value,
-          keepIccProfile: keepIccProfile.value,
-        },
-      );
-
-      scrubResult.value = noSerialize(res);
-      cleanedFindingsCount.value = res.remainingCount;
-      cleanedSize.value = res.cleanedSize;
-      cleanedName.value = res.outputFilename;
-      cleanedMethod.value = res.method;
-      removedCount.value = res.removedFindings.length;
+      const res = await cleanFileMetadata(bytes, fileName.value, selectedCats.value);
+      cleanResult.value = res;
+      const blob = new Blob([res.cleanedBytes as BlobPart], { type: res.cleanedMimeType });
+      downloadUrl.value = URL.createObjectURL(blob);
+      statusKind.value = 'done';
+      statusText.value = `Removed ${res.removedFindings.length} finding(s) (${
+        res.originalBytes - res.finalBytes
+      } bytes stripped).`;
     } catch (err) {
-      errorMsg.value =
-        err instanceof Error ? err.message : 'Failed to strip metadata from this file.';
-    } finally {
-      busy.value = false;
+      statusKind.value = 'error';
+      statusText.value = err instanceof Error ? err.message : 'Metadata removal failed.';
     }
   });
 
   return (
-    <div class="card">
-      <div class="tool-card-head">
-        <div>
-          <h2 class="tool-card-title">Metadata Inspector &amp; Remover</h2>
-          <p class="tool-card-sub">
-            Strip EXIF, GPS location, camera model, XMP, IPTC, PNG text chunks, SVG tags &amp; MP3 ID3 tags locally.
-          </p>
-        </div>
-        <span class="local-badge">
-          <EraserIcon /> Scrubber
-        </span>
-      </div>
-
-      {/* Drop Zone */}
-      <div
-        class={{
-          'drop-zone': true,
-          'dz-over': dragging.value,
-          'dz-has-file': Boolean(selectedFile.value),
-        }}
-        onDragOver$={(e) => {
-          e.preventDefault();
-          dragging.value = true;
-        }}
-        onDragLeave$={() => {
-          dragging.value = false;
-        }}
-        onDrop$={async (e) => {
-          e.preventDefault();
-          dragging.value = false;
-          await inspectSelected$(e.dataTransfer?.files?.[0]);
-        }}
-      >
+    <div class="tool-stack">
+      <div class={`drop-zone ${fileName.value ? 'dz-has-file' : ''}`}>
         <div class="dz-icon">
           <UploadIcon />
         </div>
-        <p class="dz-title">Drop an image, SVG, or MP3 to inspect &amp; scrub</p>
-        <p class="dz-sub">
-          Lossless binary scrubbing for <code>JPEG</code>, <code>PNG</code>, <code>WebP</code>, <code>SVG</code>, <code>MP3</code> &middot; Canvas re-encode for <code>GIF/BMP/AVIF</code>
-        </p>
-
-        <div class="dz-or" aria-hidden="true">
-          or
+        <div class="dz-title">
+          {fileName.value || 'Drop a JPEG, PNG, WebP, TIFF, SVG, MP3, or PDF'}
         </div>
-
-        <label class="file-select-btn" style={{ cursor: 'pointer' }}>
-          <FolderIcon />
-          Browse file
+        <div class="dz-sub">
+          Inspects EXIF, GPS coordinates, XMP, IPTC, ICC profiles, audio ID3 tags, and PDF Document
+          Info locally.
+        </div>
+        <label class="file-select-btn" style={{ marginTop: '10px' }}>
+          <UploadIcon />
+          <span>Select File</span>
           <input
             type="file"
             class="hidden"
-            accept="image/*,audio/mpeg,.mp3,.svg,.jpg,.jpeg,.png,.webp,.gif,.bmp,.avif,.pdf"
-            onChange$={async (e) => {
-              const input = e.target as HTMLInputElement;
-              await inspectSelected$(input.files?.[0]);
-              input.value = '';
+            onChange$={(_, el) => {
+              const f = el.files?.[0];
+              if (f) loadFile$(f);
             }}
           />
         </label>
       </div>
 
-      {report.value && (
-        <>
-          <div class="file-info">
-            <div class="file-info-icon">
-              <FileIcon />
+      <StatusBanner kind={statusKind.value} message={statusText.value} />
+
+      {analysis.value && (
+        <div class="tool-stack">
+          <div class="stats-grid">
+            <div class="stat-box">
+              <div class="stat-label">Detected Format</div>
+              <div class="stat-value">{analysis.value.format}</div>
             </div>
-            <div class="file-info-body">
-              <div class="file-info-name">{fileName.value}</div>
-              <div class="file-info-size">
-                Format: {report.value.format} &middot; {formatBytes(report.value.originalSize)} &middot;{' '}
-                {report.value.findings.length} metadata block(s) detected
-              </div>
+            <div class="stat-box">
+              <div class="stat-label">Findings Count</div>
+              <div class="stat-value">{analysis.value.findings.length}</div>
+            </div>
+            <div class="stat-box">
+              <div class="stat-label">Original Size</div>
+              <div class="stat-value">{formatBytes(analysis.value.fileSize)}</div>
             </div>
           </div>
 
-          {/* Detected Findings */}
-          {report.value.findings.length > 0 ? (
+          {analysis.value.warnings.map((w) => (
+            <div key={w} class="tool-notice warn">
+              {w}
+            </div>
+          ))}
+
+          {analysis.value.categoriesPresent.length > 0 && (
+            <div class="tool-stack">
+              <div class="tool-btn-row" style={{ justifyContent: 'space-between' }}>
+                <span class="field-label" style={{ margin: 0 }}>
+                  Select Metadata Categories to Remove
+                </span>
+                <button
+                  type="button"
+                  class="secondary-btn"
+                  onClick$={() => {
+                    selectedCats.value = [...(analysis.value?.categoriesPresent ?? [])];
+                  }}
+                >
+                  Select All
+                </button>
+              </div>
+              <div class="controls-grid">
+                {analysis.value.categoriesPresent.map((cat) => (
+                  <label key={cat} class="toggle-tile">
+                    <input
+                      type="checkbox"
+                      checked={selectedCats.value.includes(cat)}
+                      onChange$={() => toggleCategory$(cat)}
+                    />
+                    <span>{cat}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {analysis.value.findings.length > 0 && (
             <div class="findings-list">
-              <span class="field-label" style={{ marginBottom: 0 }}>
-                Detected Metadata Blocks
-              </span>
-              {report.value.findings.map((f, idx) => (
-                <div key={idx} class={`finding-item ${f.severity}`}>
-                  <div class="finding-title">{f.category}</div>
+              {analysis.value.findings.map((f) => (
+                <div
+                  key={f.id}
+                  class={`finding-item ${f.category === 'GPS' ? 'high' : 'medium'}`}
+                >
+                  <div class="finding-title">
+                    [{f.category}] {f.name}
+                  </div>
                   <div class="finding-detail">{f.detail}</div>
                 </div>
               ))}
             </div>
-          ) : (
-            <div class="status-bar status-done" style={{ marginTop: '14px' }}>
-              <CheckIcon />
-              <span>
-                No common EXIF/XMP/ID3/text metadata blocks were detected in this {report.value.format} file.
-              </span>
-            </div>
           )}
 
-          {/* Scrub Options */}
-          {(report.value.supportsLossless || report.value.supportsCanvasReencode) && (
-            <div class="controls-grid" style={{ marginTop: '14px' }}>
-              {report.value.supportsCanvasReencode && (
-                <label class="toggle-tile">
-                  <span>Deep Canvas pixel re-encode</span>
-                  <input
-                    type="checkbox"
-                    checked={preferCanvas.value || !report.value.supportsLossless}
-                    disabled={!report.value.supportsLossless}
-                    onChange$={(_, el) => {
-                      preferCanvas.value = el.checked;
-                    }}
-                  />
-                </label>
-              )}
-              {report.value.format === 'JPEG' && !preferCanvas.value && (
-                <label class="toggle-tile">
-                  <span>Keep ICC color profile</span>
-                  <input
-                    type="checkbox"
-                    checked={keepIccProfile.value}
-                    onChange$={(_, el) => {
-                      keepIccProfile.value = el.checked;
-                    }}
-                  />
-                </label>
-              )}
-            </div>
-          )}
-
-          {report.value.format === 'PDF' ? (
-            <div class="status-bar status-error" style={{ marginTop: '14px' }}>
-              PDF metadata blocks were detected above, but full PDF xref stream rewriting is not performed client-side to avoid corrupting signed/compressed PDFs.
-            </div>
-          ) : report.value.format === 'UNKNOWN' ? (
-            <div class="status-bar status-error" style={{ marginTop: '14px' }}>
-              Unsupported binary format for browser metadata scrubbing. Try JPEG, PNG, WebP, SVG, GIF, BMP, AVIF, or MP3.
-            </div>
-          ) : (
+          {analysis.value.supportedForCleaning && (
             <button
               type="button"
               class="action-btn"
-              disabled={busy.value}
-              onClick$={runScrub$}
+              disabled={selectedCats.value.length === 0}
+              onClick$={runClean$}
             >
-              <EraserIcon /> Scrub Metadata &amp; Prepare Clean File
+              <EyeOffIcon />
+              <span>Scrub Selected Metadata</span>
             </button>
           )}
-        </>
-      )}
-
-      {errorMsg.value && (
-        <div class="status-bar status-error" role="alert">
-          {errorMsg.value}
         </div>
       )}
 
-      {scrubResult.value && (
-        <div class="download-card" aria-live="polite">
-          <div class="download-card-label">
-            Metadata Scrubbed ({cleanedMethod.value === 'lossless' ? 'Lossless Binary' : 'Deep Canvas Pixel Re-encode'})
-          </div>
-          <div class="download-file-row">
-            <div class="download-file-icon">
-              <CheckIcon />
-            </div>
-            <div>
-              <div class="download-filename">{cleanedName.value}</div>
-              <div style={{ fontSize: '0.78rem', color: 'var(--text-2)', marginTop: '2px' }}>
-                Removed {removedCount.value} block(s) &middot; Verified {cleanedFindingsCount.value} remaining &middot;{' '}
-                {formatBytes(cleanedSize.value)}
+      {cleanResult.value && downloadUrl.value && (
+        <div class="tool-stack">
+          <div class="download-card">
+            <div class="download-card-label">Before vs After Summary</div>
+            <div class="stats-grid" style={{ marginBottom: '12px' }}>
+              <div class="stat-box">
+                <div class="stat-label">Original Bytes</div>
+                <div class="stat-value">{cleanResult.value.originalBytes.toLocaleString()}</div>
+              </div>
+              <div class="stat-box">
+                <div class="stat-label">Cleaned Bytes</div>
+                <div class="stat-value">{cleanResult.value.finalBytes.toLocaleString()}</div>
+              </div>
+              <div class="stat-box">
+                <div class="stat-label">Removed Findings</div>
+                <div class="stat-value">{cleanResult.value.removedFindings.length}</div>
+              </div>
+              <div class="stat-box">
+                <div class="stat-label">Remaining Findings</div>
+                <div class="stat-value">{cleanResult.value.remainingFindings.length}</div>
               </div>
             </div>
+            <div class="download-file-row">
+              <div class="download-file-icon">
+                <FileIcon />
+              </div>
+              <div class="download-filename">{cleanResult.value.cleanedFileName}</div>
+              <a
+                href={downloadUrl.value}
+                download={cleanResult.value.cleanedFileName}
+                class="download-btn"
+              >
+                <DownloadIcon />
+                <span>Download Cleaned File</span>
+              </a>
+            </div>
           </div>
-          <button
-            type="button"
-            class="download-btn"
-            onClick$={() => {
-              if (!scrubResult.value) return;
-              triggerFileDownload(
-                scrubResult.value.cleanedBytes,
-                scrubResult.value.outputFilename,
-                scrubResult.value.mimeType,
-              );
-            }}
-          >
-            <DownloadIcon /> Download Clean File
-          </button>
         </div>
       )}
     </div>

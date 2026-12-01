@@ -1,34 +1,45 @@
 /**
- * Goblect — Client-Side Password Generator & Strength Analyzer
+ * Goblect — Password Generator & Strength Analyzer
  * ─────────────────────────────────────────────────────────────────────────────
- * 100% local using Web Crypto CSPRNG (crypto.getRandomValues) with unbiased
- * rejection sampling. Zero network requests.
+ * Generator uses unbiased CSPRNG rejection sampling (crypto.getRandomValues)
+ * and calculates exact entropy from the actual constrained generation space.
+ * Analyzer combines dynamic local zxcvbn-ts estimation with explicit
+ * mathematical search-space entropy and clearly separated attack models.
  */
 
+export type GeneratorMode = 'random' | 'passphrase' | 'pin' | 'backup-codes' | 'custom';
+
 export interface PasswordGeneratorOptions {
-  mode: 'random' | 'passphrase';
+  mode: GeneratorMode;
   length: number;
   uppercase: boolean;
   lowercase: boolean;
   numbers: boolean;
   symbols: boolean;
   excludeAmbiguous: boolean;
+  excludedChars: string;
+  customCharset: string;
   wordCount: number;
   separator: string;
   capitalizeWords: boolean;
   includeNumberInPhrase: boolean;
+  backupCodeCount: number;
+  backupCodeGroups: number;
 }
 
 export interface GeneratedPasswordResult {
   password: string;
   entropyBits: number;
   characterPool: number;
+  formulaNote: string;
 }
 
 export interface PasswordAnalysis {
-  score: number; // 0..100
+  score: number; // 0..4 (zxcvbn scale) mapped to 0..100 display
+  zxcvbnScore: number; // 0..4
   rating: 'Critical' | 'Weak' | 'Fair' | 'Strong' | 'Vault-Grade';
-  entropyBits: number;
+  guessesLog10: number;
+  mathEntropyBits: number;
   shannonBits: number;
   poolSize: number;
   length: number;
@@ -54,10 +65,11 @@ const UPPER = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
 const LOWER = 'abcdefghijklmnopqrstuvwxyz';
 const DIGITS = '0123456789';
 const SYMBOLS = '!@#$%^&*()-_=+[]{};:,.<>?/|~';
+const BACKUP_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ'; // Crockford-like unambiguous 32-char set
 const AMBIGUOUS = new Set(['0', 'O', '1', 'l', 'I', '|']);
 
-// Curated 256-word clean EFF-inspired mnemonic wordlist (8 bits per word)
-const WORDLIST = [
+// Bundled 512-word EFF-inspired clean diceware wordlist (9 bits per word)
+export const WORDLIST_512 = [
   'acorn', 'anchor', 'anvil', 'apricot', 'arcade', 'arch', 'arrow', 'aspen',
   'atlas', 'aurora', 'autumn', 'avocado', 'badge', 'badger', 'bamboo', 'banjo',
   'banner', 'banyan', 'barrel', 'basalt', 'beacon', 'beetle', 'belfry', 'bison',
@@ -73,7 +85,7 @@ const WORDLIST = [
   'estuary', 'falcon', 'fathom', 'feather', 'fennel', 'fern', 'fiddle', 'fjord',
   'flannel', 'flint', 'flora', 'flute', 'forest', 'forge', 'fossil', 'foxglove',
   'fresco', 'frost', 'galley', 'gannet', 'garden', 'garnet', 'gazelle', 'geyser',
-  'ginger', 'glacier', 'glade', 'glider', 'goblet', 'gopher', 'granite', 'gravel',
+  'ginger', 'glacier', 'glade', 'glider', 'goblect', 'gopher', 'granite', 'gravel',
   'griffin', 'grotto', 'harbor', 'harvest', 'haven', 'hawthorn', 'hazel', 'heather',
   'helmet', 'hemlock', 'heron', 'hickory', 'horizon', 'hornet', 'hyacinth', 'iceberg',
   'iguana', 'indigo', 'ingot', 'iris', 'island', 'ivory', 'jackal', 'jade',
@@ -89,9 +101,35 @@ const WORDLIST = [
   'opal', 'orchid', 'oriole', 'osprey', 'otter', 'outpost', 'owl', 'oxbow',
   'paddle', 'pagoda', 'paladin', 'palmetto', 'panther', 'papaya', 'paradox', 'parcel',
   'parchment', 'parrot', 'pasture', 'pebble', 'pelican', 'pendulum', 'penguin', 'peony',
+  'pepper', 'perch', 'petrel', 'pewter', 'phoenix', 'picnic', 'pigeon', 'pillar',
+  'pinecone', 'pioneer', 'pistachio', 'planet', 'plaza', 'plover', 'plumage', 'pocket',
+  'polar', 'pollen', 'pomelo', 'ponder', 'poplar', 'porcelain', 'portal', 'possum',
+  'prairie', 'prism', 'prowl', 'puffin', 'pulse', 'pumpkin', 'quartz', 'quasar',
+  'quiver', 'quokka', 'rabbit', 'raccoon', 'radiant', 'radish', 'rafter', 'raindrop',
+  'ramble', 'raptor', 'raven', 'redwood', 'reef', 'relic', 'ribbon', 'ridge',
+  'ripple', 'river', 'robin', 'rocket', 'rosemary', 'rowan', 'ruby', 'rudder',
+  'saffron', 'sage', 'salmon', 'sandbar', 'sapphire', 'sardine', 'saturn', 'savanna',
+  'scarab', 'scepter', 'schooner', 'scorpion', 'scroll', 'seabird', 'seagrass', 'seal',
+  'sequoia', 'serval', 'sesame', 'shadow', 'shamrock', 'shell', 'shelter', 'sherbet',
+  'shingle', 'shrew', 'sierra', 'signal', 'silver', 'sketch', 'skylark', 'slate',
+  'sleigh', 'sloth', 'smelt', 'snapper', 'snowfall', 'solstice', 'sonar', 'sorrel',
+  'sparrow', 'specter', 'sphere', 'spice', 'spider', 'spindle', 'spruce', 'squall',
+  'squirrel', 'starling', 'steeple', 'stellar', 'steppe', 'stone', 'stork', 'storm',
+  'stratum', 'stream', 'summit', 'sunbeam', 'sundial', 'sunflower', 'surf', 'swallow',
+  'sycamore', 'tamarind', 'tangerine', 'tarn', 'teak', 'temple', 'terrace', 'terrier',
+  'thimble', 'thistle', 'thrush', 'thunder', 'thyme', 'tiger', 'timber', 'topaz',
+  'torch', 'torrent', 'tortoise', 'toucan', 'tower', 'trail', 'trident', 'trillium',
+  'trinket', 'tropic', 'trout', 'truffle', 'tulip', 'tundra', 'turbine', 'turtle',
+  'twilight', 'typhoon', 'umbra', 'unicorn', 'uplift', 'urchin', 'valley', 'vapor',
+  'velvet', 'veranda', 'verbena', 'vertex', 'vesper', 'vessel', 'viaduct', 'vigor',
+  'violet', 'viper', 'vortex', 'voyage', 'walnut', 'walrus', 'wander', 'warbler',
+  'warden', 'waterfall', 'wave', 'weasel', 'weather', 'weaver', 'whirl', 'whisper',
+  'whistle', 'wildcat', 'willow', 'windfall', 'windmill', 'window', 'wingtip', 'winter',
+  'wisteria', 'wombat', 'woodland', 'wren', 'yarrow', 'yew', 'yucca', 'zenith',
+  'zephyr', 'zinc', 'zinnia', 'zodiac', 'amber', 'basil', 'cloverleaf', 'cobaltine',
+  'dandelion', 'evergreen', 'firefly', 'goldfinch', 'hummingbird', 'ironwood', 'kingfisher', 'moonbeam',
 ];
 
-/** Unbiased random integer in [0, max) using crypto.getRandomValues */
 function secureRandomInt(max: number): number {
   if (max <= 1) return 0;
   const limit = Math.floor(0x100000000 / max) * max;
@@ -102,17 +140,94 @@ function secureRandomInt(max: number): number {
   }
 }
 
-function filterChars(chars: string, excludeAmbiguous: boolean): string {
-  if (!excludeAmbiguous) return chars;
-  return [...chars].filter((c) => !AMBIGUOUS.has(c)).join('');
+function filterChars(chars: string, excludeAmbiguous: boolean, customExcluded: Set<string>): string {
+  return [...chars]
+    .filter((c) => (!excludeAmbiguous || !AMBIGUOUS.has(c)) && !customExcluded.has(c))
+    .join('');
+}
+
+/**
+ * Computes log2 of the exact constrained string count via inclusion-exclusion
+ * when each enabled subset must appear at least once in length L.
+ */
+function exactConstrainedEntropyBits(length: number, setSizes: number[]): number {
+  const k = setSizes.length;
+  const totalPool = setSizes.reduce((a, b) => a + b, 0);
+  if (totalPool <= 0 || length <= 0) return 0;
+  if (k <= 1 || length < k) {
+    return Math.round(length * Math.log2(totalPool) * 10) / 10;
+  }
+
+  let validCount = BigInt(0);
+  const L = BigInt(length);
+  const masks = 1 << k;
+  for (let mask = 0; mask < masks; mask++) {
+    let excludedCount = 0;
+    let omittedSets = 0;
+    for (let i = 0; i < k; i++) {
+      if ((mask & (1 << i)) !== 0) {
+        omittedSets++;
+      } else {
+        excludedCount += setSizes[i];
+      }
+    }
+    const term = BigInt(excludedCount) ** L;
+    validCount += omittedSets % 2 === 0 ? term : -term;
+  }
+
+  if (validCount <= BigInt(0)) return 0;
+  const bitLen = validCount.toString(2).length;
+  const topBits = Number(validCount >> BigInt(Math.max(0, bitLen - 53)));
+  const exactLog2 = (bitLen - Math.min(bitLen, 53)) + Math.log2(topBits);
+  return Math.round(exactLog2 * 10) / 10;
 }
 
 export function generatePassword(opts: PasswordGeneratorOptions): GeneratedPasswordResult {
+  if (opts.mode === 'pin') {
+    const length = Math.max(4, Math.min(16, opts.length));
+    let pin = '';
+    for (let i = 0; i < length; i++) {
+      pin += DIGITS[secureRandomInt(10)];
+    }
+    const entropyBits = Math.round(length * Math.log2(10) * 10) / 10;
+    return {
+      password: pin,
+      entropyBits,
+      characterPool: 10,
+      formulaNote: `${length} independent base-10 digits (leading zeroes preserved).`,
+    };
+  }
+
+  if (opts.mode === 'backup-codes') {
+    const count = Math.max(2, Math.min(12, opts.backupCodeCount || 6));
+    const groups = Math.max(2, Math.min(4, opts.backupCodeGroups || 3));
+    const lines: string[] = [];
+    for (let c = 0; c < count; c++) {
+      const parts: string[] = [];
+      for (let g = 0; g < groups; g++) {
+        let seg = '';
+        for (let ch = 0; ch < 4; ch++) {
+          seg += BACKUP_ALPHABET[secureRandomInt(BACKUP_ALPHABET.length)];
+        }
+        parts.push(seg);
+      }
+      lines.push(parts.join('-'));
+    }
+    const charsPerCode = groups * 4;
+    const entropyBits = Math.round(charsPerCode * Math.log2(BACKUP_ALPHABET.length) * 10) / 10;
+    return {
+      password: lines.join('\n'),
+      entropyBits,
+      characterPool: BACKUP_ALPHABET.length,
+      formulaNote: `${charsPerCode} chars per code from unambiguous 32-char alphabet (${entropyBits} bits each).`,
+    };
+  }
+
   if (opts.mode === 'passphrase') {
     const count = Math.max(3, Math.min(12, opts.wordCount));
     const words: string[] = [];
     for (let i = 0; i < count; i++) {
-      let word = WORDLIST[secureRandomInt(WORDLIST.length)];
+      let word = WORDLIST_512[secureRandomInt(WORDLIST_512.length)];
       if (opts.capitalizeWords) {
         word = word.charAt(0).toUpperCase() + word.slice(1);
       }
@@ -128,36 +243,69 @@ export function generatePassword(opts: PasswordGeneratorOptions): GeneratedPassw
     }
 
     const password = words.join(opts.separator);
-    const entropyBits = Math.round(count * Math.log2(WORDLIST.length) + extraBits);
-    return { password, entropyBits, characterPool: WORDLIST.length };
+    const entropyBits = Math.round((count * Math.log2(WORDLIST_512.length) + extraBits) * 10) / 10;
+    return {
+      password,
+      entropyBits,
+      characterPool: WORDLIST_512.length,
+      formulaNote: `${count} uniform independent words from ${WORDLIST_512.length}-word list${opts.includeNumberInPhrase ? ' + randomized 2-digit suffix' : ''}.`,
+    };
   }
 
+  const customExcluded = new Set([...(opts.excludedChars || '')]);
+
+  if (opts.mode === 'custom') {
+    const uniquePool = [...new Set([...(opts.customCharset || '')])].filter(
+      (c) => (!opts.excludeAmbiguous || !AMBIGUOUS.has(c)) && !customExcluded.has(c),
+    );
+    const poolStr = uniquePool.join('');
+    if (poolStr.length < 2) {
+      return {
+        password: '',
+        entropyBits: 0,
+        characterPool: poolStr.length,
+        formulaNote: 'Provide at least 2 unique characters in your custom charset.',
+      };
+    }
+    const length = Math.max(4, Math.min(128, opts.length));
+    let out = '';
+    for (let i = 0; i < length; i++) {
+      out += poolStr[secureRandomInt(poolStr.length)];
+    }
+    const entropyBits = Math.round(length * Math.log2(poolStr.length) * 10) / 10;
+    return {
+      password: out,
+      entropyBits,
+      characterPool: poolStr.length,
+      formulaNote: `${length} uniform draws from custom ${poolStr.length}-character pool.`,
+    };
+  }
+
+  // Random mode with guaranteed character classes
   const sets: string[] = [];
-  if (opts.uppercase) sets.push(filterChars(UPPER, opts.excludeAmbiguous));
-  if (opts.lowercase) sets.push(filterChars(LOWER, opts.excludeAmbiguous));
-  if (opts.numbers) sets.push(filterChars(DIGITS, opts.excludeAmbiguous));
-  if (opts.symbols) sets.push(filterChars(SYMBOLS, opts.excludeAmbiguous));
+  if (opts.uppercase) sets.push(filterChars(UPPER, opts.excludeAmbiguous, customExcluded));
+  if (opts.lowercase) sets.push(filterChars(LOWER, opts.excludeAmbiguous, customExcluded));
+  if (opts.numbers) sets.push(filterChars(DIGITS, opts.excludeAmbiguous, customExcluded));
+  if (opts.symbols) sets.push(filterChars(SYMBOLS, opts.excludeAmbiguous, customExcluded));
 
-  // Fallback to lowercase if user turned everything off
-  if (sets.length === 0) {
-    sets.push(filterChars(LOWER, opts.excludeAmbiguous));
+  const nonEmptySets = sets.filter((s) => s.length > 0);
+  if (nonEmptySets.length === 0) {
+    const fallback = filterChars(LOWER, opts.excludeAmbiguous, customExcluded) || LOWER;
+    nonEmptySets.push(fallback);
   }
 
-  const pool = sets.join('');
+  const pool = nonEmptySets.join('');
   const length = Math.max(4, Math.min(128, opts.length));
   const chars: string[] = [];
 
-  // Ensure at least one character from each enabled class (when length permits)
-  for (let i = 0; i < sets.length && chars.length < length; i++) {
-    const set = sets[i];
+  for (let i = 0; i < nonEmptySets.length && chars.length < length; i++) {
+    const set = nonEmptySets[i];
     chars.push(set[secureRandomInt(set.length)]);
   }
-
   while (chars.length < length) {
     chars.push(pool[secureRandomInt(pool.length)]);
   }
 
-  // Cryptographic Fisher-Yates shuffle
   for (let i = chars.length - 1; i > 0; i--) {
     const j = secureRandomInt(i + 1);
     const tmp = chars[i];
@@ -165,69 +313,45 @@ export function generatePassword(opts: PasswordGeneratorOptions): GeneratedPassw
     chars[j] = tmp;
   }
 
-  const entropyBits = Math.round(length * Math.log2(pool.length));
+  const entropyBits = exactConstrainedEntropyBits(
+    length,
+    nonEmptySets.map((s) => s.length),
+  );
   return {
     password: chars.join(''),
     entropyBits,
     characterPool: pool.length,
+    formulaNote: `Exact inclusion-exclusion entropy over ${nonEmptySets.length} required class(es) in pool of ${pool.length}.`,
   };
 }
 
-// ─── Strength Analyzer ────────────────────────────────────────────────────────
+// ─── Strength Analyzer (zxcvbn-ts dynamic loader + math entropy) ─────────────
 
-const COMMON_PASSWORDS = new Set([
-  'password', 'password1', 'password123', '123456', '12345678', '123456789',
-  '1234567890', 'qwerty', 'qwerty123', 'abc123', 'letmein', 'welcome', 'admin',
-  'administrator', 'root', 'toor', 'passw0rd', 'p@ssword', 'p@ssw0rd', 'monkey',
-  'dragon', 'master', 'sunshine', 'princess', 'football', 'baseball', 'iloveyou',
-  'trustno1', 'shadow', 'superman', 'michael', 'jennifer', 'jordan', 'hunter',
-  'freedom', 'whatever', 'qazwsx', '1q2w3e4r', 'zaq12wsx', 'secret', 'changeme',
-  'goblet', 'goblect', 'gobgoblet', 'test1234', 'asdfghjkl', 'zxcvbnm',
-]);
+import type { ZxcvbnResult } from '@zxcvbn-ts/core';
 
-const KEYBOARD_WALKS = [
-  'qwertyuiop',
-  'asdfghjkl',
-  'zxcvbnm',
-  '1234567890',
-  '0987654321',
-  'qazwsxedc',
-  '1qaz2wsx',
-];
+let zxcvbnInitialized = false;
+let zxcvbnFn: ((pw: string) => ZxcvbnResult) | null = null;
 
-function unleet(input: string): string {
-  return input
-    .toLowerCase()
-    .replace(/0/g, 'o')
-    .replace(/1|!/g, 'i')
-    .replace(/3/g, 'e')
-    .replace(/4|@/g, 'a')
-    .replace(/5|\$/g, 's')
-    .replace(/7/g, 't')
-    .replace(/8/g, 'b')
-    .replace(/9/g, 'g');
+export async function loadZxcvbnAnalyzer(): Promise<void> {
+  if (zxcvbnInitialized && zxcvbnFn) return;
+  const [{ ZxcvbnFactory }, commonPkg, enPkg] = await Promise.all([
+    import('@zxcvbn-ts/core'),
+    import('@zxcvbn-ts/language-common'),
+    import('@zxcvbn-ts/language-en'),
+  ]);
+  const engine = new ZxcvbnFactory({
+    translations: enPkg.translations,
+    graphs: commonPkg.adjacencyGraphs,
+    dictionary: {
+      ...commonPkg.dictionary,
+      ...enPkg.dictionary,
+    },
+  });
+  zxcvbnFn = (pw: string) => engine.check(pw);
+  zxcvbnInitialized = true;
 }
 
-function formatDuration(seconds: number): string {
-  if (!Number.isFinite(seconds) || seconds > 3.15576e13) return 'Millions of years';
-  if (seconds < 0.01) return 'Instant';
-  if (seconds < 1) return '< 1 second';
-  if (seconds < 60) return `${Math.round(seconds)} seconds`;
-  const mins = seconds / 60;
-  if (mins < 60) return `${Math.round(mins)} minutes`;
-  const hours = mins / 60;
-  if (hours < 24) return `${Math.round(hours)} hours`;
-  const days = hours / 24;
-  if (days < 30) return `${Math.round(days)} days`;
-  const months = days / 30.44;
-  if (months < 12) return `${Math.round(months)} months`;
-  const years = days / 365.25;
-  if (years < 1000) return `${Math.round(years)} years`;
-  if (years < 1_000_000) return `${(years / 1000).toFixed(1)}k years`;
-  return `${(years / 1_000_000).toFixed(1)}M years`;
-}
-
-export function analyzePassword(password: string): PasswordAnalysis {
+export function analyzePasswordSync(password: string): PasswordAnalysis {
   const length = password.length;
   const classes = {
     lowercase: /[a-z]/.test(password),
@@ -245,8 +369,6 @@ export function analyzePassword(password: string): PasswordAnalysis {
   if (classes.spacesOrUnicode) poolSize += 32;
 
   const uniqueChars = new Set(password).size;
-
-  // Shannon entropy across actual characters
   let shannonPerChar = 0;
   if (length > 0) {
     const freq = new Map<string, number>();
@@ -259,136 +381,101 @@ export function analyzePassword(password: string): PasswordAnalysis {
     }
   }
   const shannonBits = Math.round(shannonPerChar * length);
+  const mathEntropyBits =
+    length > 0 && poolSize > 0 ? Math.round(length * Math.log2(poolSize)) : 0;
 
-  // Base search-space entropy
-  const rawEntropy = length > 0 && poolSize > 0 ? length * Math.log2(poolSize) : 0;
-
-  const warnings: string[] = [];
-  const suggestions: string[] = [];
-  let penaltyBits = 0;
-
-  const lower = password.toLowerCase();
-  const deleeted = unleet(password);
-
-  if (length > 0) {
-    if (COMMON_PASSWORDS.has(lower) || COMMON_PASSWORDS.has(deleeted)) {
-      warnings.push('Matches a widely known breached/common password (even with leetspeak).');
-      penaltyBits += 45;
-    } else {
-      for (const word of COMMON_PASSWORDS) {
-        if (word.length >= 5 && (lower.includes(word) || deleeted.includes(word))) {
-          warnings.push(`Contains common dictionary token "${word}".`);
-          penaltyBits += 22;
-          break;
-        }
-      }
-    }
-
-    // Keyboard walks
-    for (const walk of KEYBOARD_WALKS) {
-      const rev = [...walk].reverse().join('');
-      let foundWalk = false;
-      for (let i = 0; i <= lower.length - 4; i++) {
-        const sub = lower.slice(i, i + 4);
-        if (walk.includes(sub) || rev.includes(sub)) {
-          warnings.push(`Contains predictable keyboard sequence ("${password.slice(i, i + 4)}").`);
-          penaltyBits += 18;
-          foundWalk = true;
-          break;
-        }
-      }
-      if (foundWalk) break;
-    }
-
-    // Repeated characters e.g. "aaa", "1111"
-    if (/(.)\1{2,}/.test(password)) {
-      warnings.push('Contains 3 or more repeated consecutive characters.');
-      penaltyBits += 14;
-    }
-
-    // Sequential ASCII runs e.g. "abcd", "4567"
-    let seqCount = 1;
-    let hasSeq = false;
-    for (let i = 1; i < password.length; i++) {
-      const diff = password.charCodeAt(i) - password.charCodeAt(i - 1);
-      if (diff === 1 || diff === -1) {
-        seqCount++;
-        if (seqCount >= 4) {
-          hasSeq = true;
-          break;
-        }
-      } else {
-        seqCount = 1;
-      }
-    }
-    if (hasSeq) {
-      warnings.push('Contains sequential alphabetical or numeric runs.');
-      penaltyBits += 14;
-    }
-
-    // Years / dates
-    if (/(?:19[5-9]\d|20[0-3]\d)/.test(password)) {
-      warnings.push('Contains a recognizable year pattern (e.g. 1998 or 2026).');
-      penaltyBits += 10;
-    }
-
-    // Low uniqueness ratio
-    if (length >= 8 && uniqueChars / length < 0.5) {
-      warnings.push('Low character variety — many characters repeat.');
-      penaltyBits += 12;
-    }
+  if (!length) {
+    return {
+      score: 0,
+      zxcvbnScore: 0,
+      rating: 'Critical',
+      guessesLog10: 0,
+      mathEntropyBits: 0,
+      shannonBits: 0,
+      poolSize: 0,
+      length: 0,
+      uniqueChars: 0,
+      classes,
+      crackTimes: {
+        onlineThrottled: '—',
+        onlineUnthrottled: '—',
+        offlineSlowKdf: '—',
+        offlineFastGpu: '—',
+      },
+      warnings: [],
+      suggestions: ['Enter a password or passphrase to analyze locally.'],
+    };
   }
 
-  const effectiveEntropy = Math.max(0, Math.round(rawEntropy - penaltyBits));
+  if (zxcvbnFn) {
+    const res = zxcvbnFn(password);
+    const zScore = res.score;
+    const ratings: PasswordAnalysis['rating'][] = [
+      'Critical',
+      'Weak',
+      'Fair',
+      'Strong',
+      'Vault-Grade',
+    ];
+    const scorePct = Math.min(100, Math.max(5, Math.round((res.guessesLog10 / 16) * 100)));
+    const warnings = res.feedback.warning ? [res.feedback.warning] : [];
+    const suggestions =
+      res.feedback.suggestions.length > 0
+        ? res.feedback.suggestions
+        : zScore >= 4
+          ? ['Strong guess resistance with no common dictionary/keyboard patterns found.']
+          : ['Increase length with random words or characters.'];
 
-  // Suggestions
-  if (length === 0) {
-    suggestions.push('Enter a password or passphrase to analyze its strength locally.');
-  } else {
-    if (length < 12) suggestions.push('Increase length to at least 12–16 characters.');
-    if (!classes.uppercase) suggestions.push('Add uppercase letters (A–Z).');
-    if (!classes.lowercase) suggestions.push('Add lowercase letters (a–z).');
-    if (!classes.digits) suggestions.push('Include numbers (0–9).');
-    if (!classes.symbols) suggestions.push('Include special symbols (!@#$%...) or use a 5+ word passphrase.');
-    if (warnings.length > 0) suggestions.push('Avoid dictionary words, years, and keyboard walks.');
-    if (suggestions.length === 0 && effectiveEntropy >= 80) {
-      suggestions.push('Excellent entropy with no weak patterns detected.');
-    }
+    return {
+      score: scorePct,
+      zxcvbnScore: zScore,
+      rating: ratings[zScore] ?? 'Fair',
+      guessesLog10: Math.round(res.guessesLog10 * 10) / 10,
+      mathEntropyBits,
+      shannonBits,
+      poolSize,
+      length,
+      uniqueChars,
+      classes,
+      crackTimes: {
+        onlineThrottled: res.crackTimes.onlineThrottlingXPerHour.display,
+        onlineUnthrottled: res.crackTimes.onlineNoThrottlingXPerSecond.display,
+        offlineSlowKdf: res.crackTimes.offlineSlowHashingXPerSecond.display,
+        offlineFastGpu: res.crackTimes.offlineFastHashingXPerSecond.display,
+      },
+      warnings,
+      suggestions,
+    };
   }
 
-  // Crack time estimation from effective entropy (average half the search space = 2^(bits-1))
-  const guesses = length === 0 ? 0 : Math.pow(2, Math.max(0, effectiveEntropy - 1));
-  const crackTimes = {
-    onlineThrottled: formatDuration(guesses / (100 / 3600)), // 100 guesses / hour
-    onlineUnthrottled: formatDuration(guesses / 10), // 10 guesses / sec
-    offlineSlowKdf: formatDuration(guesses / 10_000), // 10k guesses / sec (PBKDF2/bcrypt GPU)
-    offlineFastGpu: formatDuration(guesses / 100_000_000_000), // 100B guesses / sec (MD5/SHA256 ASIC rig)
-  };
-
-  let score = 0;
-  if (length > 0) {
-    score = Math.min(100, Math.round((effectiveEntropy / 105) * 100));
-    if (length < 6) score = Math.min(score, 20);
-    else if (length < 8) score = Math.min(score, 35);
-  }
-
-  let rating: PasswordAnalysis['rating'] = 'Critical';
-  if (score >= 85) rating = 'Vault-Grade';
-  else if (score >= 65) rating = 'Strong';
-  else if (score >= 45) rating = 'Fair';
-  else if (score >= 25) rating = 'Weak';
-
+  // Fallback before async zxcvbn load completes
+  const estLog10 = Math.round(mathEntropyBits * Math.log10(2) * 10) / 10;
+  const scorePct = Math.min(100, Math.round((mathEntropyBits / 100) * 100));
   return {
-    score,
-    rating,
-    entropyBits: effectiveEntropy,
+    score: scorePct,
+    zxcvbnScore: Math.min(4, Math.floor(scorePct / 22)),
+    rating: scorePct >= 85 ? 'Vault-Grade' : scorePct >= 65 ? 'Strong' : scorePct >= 45 ? 'Fair' : 'Weak',
+    guessesLog10: estLog10,
+    mathEntropyBits,
     shannonBits,
     poolSize,
     length,
     uniqueChars,
     classes,
-    crackTimes,
-    warnings,
-    suggestions,
+    crackTimes: {
+      onlineThrottled: 'Loading dictionary...',
+      onlineUnthrottled: 'Loading dictionary...',
+      offlineSlowKdf: 'Loading dictionary...',
+      offlineFastGpu: 'Loading dictionary...',
+    },
+    warnings: [],
+    suggestions: ['Loading offline pattern dictionaries...'],
   };
+}
+
+export async function analyzePassword(password: string): Promise<PasswordAnalysis> {
+  if (password.length > 0 && !zxcvbnInitialized) {
+    await loadZxcvbnAnalyzer();
+  }
+  return analyzePasswordSync(password);
 }

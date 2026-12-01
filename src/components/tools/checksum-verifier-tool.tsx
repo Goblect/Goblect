@@ -1,380 +1,570 @@
 import { $, component$, noSerialize, type NoSerialize, useSignal } from '@builder.io/qwik';
+import { CheckIcon, UploadIcon, XCircleIcon } from '../icons/icons';
+import { CopyButton, StatusBanner, WorkerProgress } from '../ui/shared';
+import { formatBytes } from '../../lib/format';
 import {
-  CheckShieldIcon,
-  FileIcon,
-  FolderIcon,
-  UploadIcon,
-  XCircleIcon,
-} from '../icons/icons';
-import { formatBytes, readFileAsUint8Array } from '../../lib/format';
-import {
-  computeHash,
-  constantTimeEqual,
-  HASH_ALGORITHMS,
-  type HashAlgorithm,
+  digestsEqualHex,
   parseChecksumInput,
+  parseChecksumManifest,
+  type HashResult,
 } from '../../lib/hash';
+import { runCryptoWorkerTask, type WorkerHandle } from '../../lib/worker-client';
+import type { WorkerHashAlgo } from '../../workers/crypto.worker';
+
+type VerifierTab = 'expected' | 'compare' | 'diff' | 'manifest';
+
+interface DiffResult {
+  exactByteMatch: boolean;
+  sizeA: number;
+  sizeB: number;
+  commonBytesCompared: number;
+  totalDiffBytes: number;
+  truncated: boolean;
+  samples: { offset: number; byteA: number | null; byteB: number | null }[];
+  sha256A: string;
+  sha256B: string;
+}
 
 export const ChecksumVerifierTool = component$(() => {
-  const verifyMode = useSignal<'hash' | 'compare'>('hash');
-  const busy = useSignal(false);
+  const tab = useSignal<VerifierTab>('expected');
 
-  // Mode 1: File vs Expected Checksum
-  const fileA = useSignal<NoSerialize<File> | null>(null);
-  const fileAName = useSignal('');
-  const fileASize = useSignal(0);
-  const draggingA = useSignal(false);
-
-  const expectedRaw = useSignal('');
-  const selectedAlgo = useSignal<HashAlgorithm | 'AUTO'>('AUTO');
-
-  // Mode 2: Compare File A vs File B
-  const fileB = useSignal<NoSerialize<File> | null>(null);
-  const fileBName = useSignal('');
-  const fileBSize = useSignal(0);
-  const draggingB = useSignal(false);
-
-  const verdict = useSignal<{
+  const singleFile = useSignal<NoSerialize<File> | undefined>(undefined);
+  const singleName = useSignal('');
+  const expectedInput = useSignal('');
+  const selectedAlgo = useSignal<WorkerHashAlgo>('SHA-256');
+  const computedDigest = useSignal('');
+  const expectedVerdict = useSignal<{
     match: boolean;
-    algorithm: HashAlgorithm;
-    actualHex: string;
-    expectedHex: string;
-    detail: string;
+    message: string;
   } | null>(null);
-  const errorMsg = useSignal('');
 
-  const parsedExpected = parseChecksumInput(expectedRaw.value);
+  const fileA = useSignal<NoSerialize<File> | undefined>(undefined);
+  const fileB = useSignal<NoSerialize<File> | undefined>(undefined);
+  const nameA = useSignal('');
+  const nameB = useSignal('');
+  const diffResult = useSignal<DiffResult | null>(null);
 
-  const runVerify$ = $(async () => {
-    errorMsg.value = '';
-    verdict.value = null;
+  const manifestText = useSignal('');
+  const manifestFiles = useSignal<NoSerialize<File[]> | undefined>(undefined);
+  const manifestResults = useSignal<
+    Array<{
+      filename: string;
+      algorithm: string;
+      expected: string;
+      actual: string;
+      status: 'match' | 'mismatch' | 'missing';
+    }>
+  >([]);
+  const generatedManifest = useSignal('');
 
-    if (!fileA.value) {
-      errorMsg.value = 'Please select the file to verify first.';
+  const workerActive = useSignal(false);
+  const workerPercent = useSignal(0);
+  const workerLabel = useSignal('Running worker...');
+  const workerHandle = useSignal<NoSerialize<WorkerHandle<unknown>> | undefined>(undefined);
+  const statusKind = useSignal<'idle' | 'processing' | 'done' | 'error'>('idle');
+  const statusText = useSignal('Verify digests, compare files, or audit a checksum manifest.');
+
+  const verifySingle$ = $(async () => {
+    const file = singleFile.value;
+    if (!file) return;
+    const parsed = parseChecksumInput(expectedInput.value);
+    if (!parsed.hex) {
+      statusKind.value = 'error';
+      statusText.value = 'Enter a valid hexadecimal checksum (or sha256sum/BSD line).';
       return;
     }
 
-    busy.value = true;
-    try {
-      const bytesA = await readFileAsUint8Array(fileA.value);
+    const detected =
+      parsed.detectedAlgo && parsed.detectedAlgo !== 'CRC32' ? parsed.detectedAlgo : null;
+    const algo: WorkerHashAlgo = (detected || selectedAlgo.value) as WorkerHashAlgo;
+    selectedAlgo.value = algo;
+    workerActive.value = true;
+    workerPercent.value = 0;
+    workerLabel.value = `Computing ${algo} in Web Worker...`;
+    statusKind.value = 'processing';
+    statusText.value = `Hashing ${file.name}...`;
 
-      if (verifyMode.value === 'hash') {
-        const parsed = parseChecksumInput(expectedRaw.value);
-        if (!parsed.hex || !/^[0-9a-f]+$/.test(parsed.hex)) {
-          errorMsg.value = 'Please paste a valid hexadecimal checksum (e.g. SHA-256, SHA-512, MD5).';
-          return;
-        }
-
-        const algo: HashAlgorithm | null =
-          selectedAlgo.value === 'AUTO' ? parsed.detectedAlgo : selectedAlgo.value;
-        if (!algo) {
-          errorMsg.value =
-            'Could not auto-detect the hash algorithm from that length. Select the algorithm manually.';
-          return;
-        }
-
-        const actual = await computeHash(bytesA, algo);
-        const match = constantTimeEqual(actual.hex.toLowerCase(), parsed.hex.toLowerCase());
-
-        verdict.value = {
-          match,
-          algorithm: algo,
-          actualHex: actual.hex,
-          expectedHex: parsed.hex,
-          detail: match
-            ? `Exact ${algo} match! "${fileAName.value}" is authentic and unmodified.`
-            : `${algo} mismatch! "${fileAName.value}" does NOT match the expected checksum.`,
-        };
-      } else {
-        if (!fileB.value) {
-          errorMsg.value = 'Please select a second file to compare against.';
-          return;
-        }
-        const bytesB = await readFileAsUint8Array(fileB.value);
-        const [hashA, hashB] = await Promise.all([
-          computeHash(bytesA, 'SHA-256'),
-          computeHash(bytesB, 'SHA-256'),
-        ]);
-        const match =
-          bytesA.length === bytesB.length && constantTimeEqual(hashA.hex, hashB.hex);
-
-        verdict.value = {
-          match,
-          algorithm: 'SHA-256',
-          actualHex: hashA.hex,
-          expectedHex: hashB.hex,
-          detail: match
-            ? `Bit-for-bit identical! Both files share the exact same SHA-256 digest and byte size.`
-            : `Files differ! "${fileAName.value}" and "${fileBName.value}" have different contents.`,
-        };
+    const handle = runCryptoWorkerTask<HashResult[]>(
+      {
+        type: 'hash-file',
+        file,
+        algorithms: [algo],
+      },
+      (pct, stage) => {
+        workerPercent.value = pct;
+        workerLabel.value = stage;
       }
-    } catch {
-      errorMsg.value = 'Failed to compute file checksum locally.';
+    );
+    workerHandle.value = noSerialize(handle);
+
+    try {
+      const res = await handle.promise;
+      const actualHex = res[0]?.hex ?? '';
+      computedDigest.value = actualHex;
+      const match = digestsEqualHex(actualHex, parsed.hex);
+      expectedVerdict.value = {
+        match,
+        message: match
+          ? `${algo} MATCH VERIFIED — File integrity confirmed.`
+          : `${algo} MISMATCH — File does not match expected checksum.`,
+      };
+      statusKind.value = 'done';
+      statusText.value = 'Verification finished.';
+    } catch (err) {
+      statusKind.value = 'error';
+      statusText.value = err instanceof Error ? err.message : 'Verification failed.';
     } finally {
-      busy.value = false;
+      workerActive.value = false;
+      workerHandle.value = undefined;
+    }
+  });
+
+  const runPairCompare$ = $(async () => {
+    const a = fileA.value;
+    const b = fileB.value;
+    if (!a || !b) return;
+    workerActive.value = true;
+    workerPercent.value = 0;
+    workerLabel.value = 'Comparing binary streams in Web Worker...';
+    statusKind.value = 'processing';
+    statusText.value = `Comparing ${a.name} vs ${b.name}...`;
+    diffResult.value = null;
+
+    const handle = runCryptoWorkerTask<DiffResult>(
+      {
+        type: 'diff-files',
+        fileA: a,
+        fileB: b,
+        maxDiffSamples: 80,
+      },
+      (pct, stage) => {
+        workerPercent.value = pct;
+        workerLabel.value = stage;
+      }
+    );
+    workerHandle.value = noSerialize(handle);
+
+    try {
+      const res = await handle.promise;
+      diffResult.value = res;
+      statusKind.value = 'done';
+      statusText.value = res.exactByteMatch
+        ? 'Both files are byte-for-byte identical.'
+        : `Files differ (${res.totalDiffBytes} differing byte position(s)).`;
+    } catch (err) {
+      statusKind.value = 'error';
+      statusText.value = err instanceof Error ? err.message : 'Comparison failed.';
+    } finally {
+      workerActive.value = false;
+      workerHandle.value = undefined;
+    }
+  });
+
+  const verifyManifest$ = $(async () => {
+    const entries = parseChecksumManifest(manifestText.value);
+    const files = manifestFiles.value ?? [];
+    if (entries.length === 0) {
+      statusKind.value = 'error';
+      statusText.value =
+        'No valid manifest lines found (expected "<hex> *<filename>" or "SHA256 (<file>) = <hex>").';
+      return;
+    }
+    const fileMap = new Map<string, File>();
+    for (const f of files) {
+      fileMap.set(f.name, f);
+    }
+
+    statusKind.value = 'processing';
+    statusText.value = `Checking ${entries.length} manifest entries...`;
+    const rows: typeof manifestResults.value = [];
+
+    try {
+      for (const entry of entries) {
+        const cleanTarget = entry.filename.split('/').pop() || entry.filename;
+        const matchedFile = fileMap.get(entry.filename) || fileMap.get(cleanTarget);
+        const algo: WorkerHashAlgo = (
+          entry.detectedAlgo && entry.detectedAlgo !== 'CRC32' ? entry.detectedAlgo : 'SHA-256'
+        ) as WorkerHashAlgo;
+        if (!matchedFile) {
+          rows.push({
+            filename: entry.filename,
+            algorithm: algo,
+            expected: entry.expectedHex,
+            actual: '',
+            status: 'missing',
+          });
+          continue;
+        }
+        const handle = runCryptoWorkerTask<HashResult[]>({
+          type: 'hash-file',
+          file: matchedFile,
+          algorithms: [algo],
+        });
+        const [digest] = await handle.promise;
+        const actual = digest?.hex ?? '';
+        rows.push({
+          filename: entry.filename,
+          algorithm: algo,
+          expected: entry.expectedHex,
+          actual,
+          status: digestsEqualHex(actual, entry.expectedHex) ? 'match' : 'mismatch',
+        });
+      }
+      manifestResults.value = rows;
+      statusKind.value = 'done';
+      statusText.value = `Manifest verification complete: ${
+        rows.filter((r) => r.status === 'match').length
+      }/${rows.length} matched.`;
+    } catch (err) {
+      statusKind.value = 'error';
+      statusText.value = err instanceof Error ? err.message : 'Manifest verification error.';
+    }
+  });
+
+  const createManifest$ = $(async () => {
+    const files = manifestFiles.value ?? [];
+    if (files.length === 0) return;
+    statusKind.value = 'processing';
+    statusText.value = `Generating SHA-256 manifest for ${files.length} file(s)...`;
+    const lines: string[] = [];
+    try {
+      for (const f of files) {
+        const handle = runCryptoWorkerTask<HashResult[]>({
+          type: 'hash-file',
+          file: f,
+          algorithms: ['SHA-256'],
+        });
+        const [d] = await handle.promise;
+        lines.push(`${d.hex} *${f.name}`);
+      }
+      generatedManifest.value = lines.join('\n');
+      statusKind.value = 'done';
+      statusText.value = `Generated sha256sum manifest for ${files.length} file(s).`;
+    } catch (err) {
+      statusKind.value = 'error';
+      statusText.value = err instanceof Error ? err.message : 'Manifest generation failed.';
     }
   });
 
   return (
-    <div class="card">
-      <div class="tool-card-head">
-        <div>
-          <h2 class="tool-card-title">Checksum Verifier</h2>
-          <p class="tool-card-sub">
-            Verify file integrity against an expected hash or compare two local files bit-for-bit.
-          </p>
-        </div>
-        <span class="local-badge">
-          <CheckShieldIcon /> Integrity
-        </span>
-      </div>
-
+    <div class="tool-stack">
       <div class="segmented" role="tablist">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={verifyMode.value === 'hash'}
-          class={{ 'segmented-btn': true, active: verifyMode.value === 'hash' }}
-          onClick$={() => {
-            verifyMode.value = 'hash';
-            verdict.value = null;
-            errorMsg.value = '';
-          }}
-        >
-          File vs Expected Hash
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={verifyMode.value === 'compare'}
-          class={{ 'segmented-btn': true, active: verifyMode.value === 'compare' }}
-          onClick$={() => {
-            verifyMode.value = 'compare';
-            verdict.value = null;
-            errorMsg.value = '';
-          }}
-        >
-          Compare Two Files
-        </button>
-      </div>
-
-      {/* Primary File Drop */}
-      <div style={{ marginTop: '16px' }}>
-        <span class="field-label">{verifyMode.value === 'compare' ? 'File A' : 'Target File'}</span>
-        <div
-          class={{
-            'drop-zone': true,
-            'dz-over': draggingA.value,
-            'dz-has-file': Boolean(fileA.value),
-          }}
-          style={{ padding: '24px 18px' }}
-          onDragOver$={(e) => {
-            e.preventDefault();
-            draggingA.value = true;
-          }}
-          onDragLeave$={() => {
-            draggingA.value = false;
-          }}
-          onDrop$={(e) => {
-            e.preventDefault();
-            draggingA.value = false;
-            const f = e.dataTransfer?.files?.[0];
-            if (f) {
-              fileA.value = noSerialize(f);
-              fileAName.value = f.name;
-              fileASize.value = f.size;
-              verdict.value = null;
-            }
-          }}
-        >
-          <div class="dz-icon" style={{ marginBottom: '6px' }}>
-            <UploadIcon />
-          </div>
-          <p class="dz-title">
-            {fileA.value ? fileAName.value : 'Drop file here to verify'}
-          </p>
-          <p class="dz-sub">
-            {fileA.value ? formatBytes(fileASize.value) : 'Or browse from your device'}
-          </p>
-          <label class="file-select-btn" style={{ marginTop: '12px', cursor: 'pointer' }}>
-            <FolderIcon />
-            {fileA.value ? 'Change file' : 'Browse file'}
-            <input
-              type="file"
-              class="hidden"
-              onChange$={(e) => {
-                const input = e.target as HTMLInputElement;
-                const f = input.files?.[0];
-                if (f) {
-                  fileA.value = noSerialize(f);
-                  fileAName.value = f.name;
-                  fileASize.value = f.size;
-                  verdict.value = null;
-                }
-                input.value = '';
-              }}
-            />
-          </label>
-        </div>
-      </div>
-
-      {verifyMode.value === 'hash' ? (
-        <div style={{ marginTop: '16px' }}>
-          <label class="field-label" for="expected-hash-input">
-            Expected Checksum (raw hex, sha256sum line, or BSD format)
-          </label>
-          <textarea
-            id="expected-hash-input"
-            class="text-area mono"
-            style={{ minHeight: '76px' }}
-            placeholder="Paste expected SHA-256 / SHA-512 / MD5 / SHA-1 / CRC-32 checksum..."
-            value={expectedRaw.value}
-            onInput$={(_, el) => {
-              expectedRaw.value = el.value;
-              verdict.value = null;
-            }}
-          />
-
-          <div class="controls-grid" style={{ marginTop: '12px' }}>
-            <div>
-              <label class="field-label" for="algo-select">
-                Algorithm
-              </label>
-              <select
-                id="algo-select"
-                class="select-input"
-                value={selectedAlgo.value}
-                onChange$={(_, el) => {
-                  selectedAlgo.value = el.value as HashAlgorithm | 'AUTO';
-                  verdict.value = null;
-                }}
-              >
-                <option value="AUTO">
-                  {`Auto-detect (${parsedExpected.detectedAlgo ?? 'by length'})`}
-                </option>
-                {HASH_ALGORITHMS.map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {`${a.label} (${a.hexLength} hex chars)`}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div class="stat-box" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'center' }}>
-              <div class="stat-label">Parsed Digest Length</div>
-              <div class="stat-value">
-                {parsedExpected.hex ? `${parsedExpected.hex.length} hex chars` : '—'}
-              </div>
-            </div>
-          </div>
-        </div>
-      ) : (
-        <div style={{ marginTop: '16px' }}>
-          <span class="field-label">File B (Reference File)</span>
-          <div
-            class={{
-              'drop-zone': true,
-              'dz-over': draggingB.value,
-              'dz-has-file': Boolean(fileB.value),
-            }}
-            style={{ padding: '24px 18px' }}
-            onDragOver$={(e) => {
-              e.preventDefault();
-              draggingB.value = true;
-            }}
-            onDragLeave$={() => {
-              draggingB.value = false;
-            }}
-            onDrop$={(e) => {
-              e.preventDefault();
-              draggingB.value = false;
-              const f = e.dataTransfer?.files?.[0];
-              if (f) {
-                fileB.value = noSerialize(f);
-                fileBName.value = f.name;
-                fileBSize.value = f.size;
-                verdict.value = null;
-              }
+        {(
+          [
+            ['expected', 'Verify Expected'],
+            ['compare', 'Compare 2 Files'],
+            ['diff', 'Worker Binary Diff'],
+            ['manifest', 'Manifest Audit'],
+          ] as Array<[VerifierTab, string]>
+        ).map(([id, lbl]) => (
+          <button
+            key={id}
+            type="button"
+            class={`segmented-btn ${tab.value === id ? 'active' : ''}`}
+            onClick$={() => {
+              tab.value = id;
             }}
           >
-            <div class="dz-icon" style={{ marginBottom: '6px' }}>
-              <FileIcon />
+            {lbl}
+          </button>
+        ))}
+      </div>
+
+      {tab.value === 'expected' && (
+        <div class="tool-stack">
+          <div class={`drop-zone ${singleName.value ? 'dz-has-file' : ''}`}>
+            <div class="dz-icon">
+              <UploadIcon />
             </div>
-            <p class="dz-title">
-              {fileB.value ? fileBName.value : 'Drop second file here'}
-            </p>
-            <p class="dz-sub">
-              {fileB.value ? formatBytes(fileBSize.value) : 'Will be compared via SHA-256 locally'}
-            </p>
-            <label class="file-select-btn" style={{ marginTop: '12px', cursor: 'pointer' }}>
-              <FolderIcon />
-              {fileB.value ? 'Change File B' : 'Browse File B'}
+            <div class="dz-title">{singleName.value || 'Choose file to verify'}</div>
+            <div class="dz-sub">
+              Supports raw hex or sha256sum/BSD lines (SHA-256, SHA-384, SHA-512, SHA3, BLAKE3, legacy).
+            </div>
+            <label class="file-select-btn" style={{ marginTop: '10px' }}>
+              <UploadIcon />
+              <span>Select File</span>
               <input
                 type="file"
                 class="hidden"
-                onChange$={(e) => {
-                  const input = e.target as HTMLInputElement;
-                  const f = input.files?.[0];
+                onChange$={(_, el) => {
+                  const f = el.files?.[0];
                   if (f) {
-                    fileB.value = noSerialize(f);
-                    fileBName.value = f.name;
-                    fileBSize.value = f.size;
-                    verdict.value = null;
+                    singleFile.value = noSerialize(f);
+                    singleName.value = f.name;
+                    expectedVerdict.value = null;
                   }
-                  input.value = '';
                 }}
               />
             </label>
           </div>
-        </div>
-      )}
 
-      <button
-        type="button"
-        class="action-btn"
-        disabled={busy.value || !fileA.value}
-        onClick$={runVerify$}
-      >
-        <CheckShieldIcon />
-        {verifyMode.value === 'hash' ? 'Verify Checksum Locally' : 'Compare Both Files Locally'}
-      </button>
-
-      {errorMsg.value && (
-        <div class="status-bar status-error" role="alert">
-          {errorMsg.value}
-        </div>
-      )}
-
-      {verdict.value && (
-        <div
-          class={{
-            'verdict-banner': true,
-            match: verdict.value.match,
-            mismatch: !verdict.value.match,
-          }}
-          role="status"
-          aria-live="polite"
-        >
-          {verdict.value.match ? <CheckShieldIcon /> : <XCircleIcon />}
-          <div style={{ minWidth: 0, flex: 1 }}>
-            <strong style={{ display: 'block', marginBottom: '6px' }}>
-              {verdict.value.match ? 'VERIFIED MATCH' : 'CHECKSUM MISMATCH'}
-            </strong>
-            <p style={{ fontSize: '0.86rem', color: 'var(--text)', marginBottom: '10px' }}>
-              {verdict.value.detail}
-            </p>
-            <div style={{ fontSize: '0.76rem', color: 'var(--text-2)' }}>
-              <div>
-                <strong>{verifyMode.value === 'compare' ? 'File A:' : 'Actual:'}</strong>{' '}
-                <span class="hash-digest">{verdict.value.actualHex}</span>
-              </div>
-              <div style={{ marginTop: '4px' }}>
-                <strong>{verifyMode.value === 'compare' ? 'File B:' : 'Expected:'}</strong>{' '}
-                <span class="hash-digest">{verdict.value.expectedHex}</span>
-              </div>
+          <div class="controls-grid">
+            <div>
+              <label class="field-label" for="verify-algo">
+                Algorithm (auto-detected when possible)
+              </label>
+              <select
+                id="verify-algo"
+                class="select-input"
+                value={selectedAlgo.value}
+                onChange$={(_, el) => {
+                  selectedAlgo.value = el.value as WorkerHashAlgo;
+                }}
+              >
+                <option value="SHA-256">SHA-256 (64 hex)</option>
+                <option value="SHA-384">SHA-384 (96 hex)</option>
+                <option value="SHA-512">SHA-512 (128 hex)</option>
+                <option value="SHA3-256">SHA3-256 (64 hex)</option>
+                <option value="SHA3-512">SHA3-512 (128 hex)</option>
+                <option value="BLAKE3">BLAKE3 (64 hex)</option>
+                <option value="BLAKE2b">BLAKE2b (128 hex)</option>
+                <option value="BLAKE2s">BLAKE2s (64 hex)</option>
+                <option value="SHA-1">SHA-1 (legacy 40 hex)</option>
+                <option value="MD5">MD5 (legacy 32 hex)</option>
+              </select>
+            </div>
+            <div>
+              <label class="field-label" for="expected-digest">
+                Expected Checksum (Hex or sha256sum line)
+              </label>
+              <input
+                id="expected-digest"
+                type="text"
+                class="text-input mono"
+                placeholder="Paste expected hash..."
+                value={expectedInput.value}
+                onInput$={(_, el) => {
+                  expectedInput.value = el.value;
+                }}
+              />
             </div>
           </div>
+
+          <button
+            type="button"
+            class="action-btn"
+            disabled={!singleName.value || !expectedInput.value.trim()}
+            onClick$={verifySingle$}
+          >
+            Verify Integrity
+          </button>
+
+          {expectedVerdict.value && (
+            <div class={`verdict-banner ${expectedVerdict.value.match ? 'match' : 'mismatch'}`}>
+              {expectedVerdict.value.match ? <CheckIcon /> : <XCircleIcon />}
+              <span>{expectedVerdict.value.message}</span>
+            </div>
+          )}
+
+          {computedDigest.value && (
+            <div class="hash-row">
+              <div class="hash-row-top">
+                <span class="hash-algo">Computed {selectedAlgo.value}</span>
+                <CopyButton value={computedDigest.value} compact />
+              </div>
+              <div class="hash-digest">{computedDigest.value}</div>
+            </div>
+          )}
         </div>
       )}
+
+      {(tab.value === 'compare' || tab.value === 'diff') && (
+        <div class="tool-stack">
+          <div class="controls-grid">
+            <div class={`drop-zone ${nameA.value ? 'dz-has-file' : ''}`}>
+              <div class="dz-title">{nameA.value || 'File A'}</div>
+              <label class="file-select-btn" style={{ marginTop: '10px' }}>
+                <UploadIcon />
+                <span>Select File A</span>
+                <input
+                  type="file"
+                  class="hidden"
+                  onChange$={(_, el) => {
+                    const f = el.files?.[0];
+                    if (f) {
+                      fileA.value = noSerialize(f);
+                      nameA.value = `${f.name} (${formatBytes(f.size)})`;
+                      diffResult.value = null;
+                    }
+                  }}
+                />
+              </label>
+            </div>
+            <div class={`drop-zone ${nameB.value ? 'dz-has-file' : ''}`}>
+              <div class="dz-title">{nameB.value || 'File B'}</div>
+              <label class="file-select-btn" style={{ marginTop: '10px' }}>
+                <UploadIcon />
+                <span>Select File B</span>
+                <input
+                  type="file"
+                  class="hidden"
+                  onChange$={(_, el) => {
+                    const f = el.files?.[0];
+                    if (f) {
+                      fileB.value = noSerialize(f);
+                      nameB.value = `${f.name} (${formatBytes(f.size)})`;
+                      diffResult.value = null;
+                    }
+                  }}
+                />
+              </label>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            class="action-btn"
+            disabled={!nameA.value || !nameB.value}
+            onClick$={runPairCompare$}
+          >
+            {tab.value === 'diff' ? 'Run Worker Binary Diff' : 'Compare SHA-256 & Bytes'}
+          </button>
+
+          {diffResult.value && (
+            <div class="tool-stack">
+              <div class={`verdict-banner ${diffResult.value.exactByteMatch ? 'match' : 'mismatch'}`}>
+                {diffResult.value.exactByteMatch ? <CheckIcon /> : <XCircleIcon />}
+                <span>
+                  {diffResult.value.exactByteMatch
+                    ? 'Exact Byte Match — Files A and B are identical.'
+                    : `Mismatch — ${diffResult.value.totalDiffBytes} byte positions differ (size delta: ${
+                        diffResult.value.sizeB - diffResult.value.sizeA
+                      } bytes).`}
+                </span>
+              </div>
+
+              <div class="hash-list">
+                <div class="hash-row">
+                  <div class="hash-row-top">
+                    <span class="hash-algo">File A SHA-256</span>
+                    <CopyButton value={diffResult.value.sha256A} compact />
+                  </div>
+                  <div class="hash-digest">{diffResult.value.sha256A}</div>
+                </div>
+                <div class="hash-row">
+                  <div class="hash-row-top">
+                    <span class="hash-algo">File B SHA-256</span>
+                    <CopyButton value={diffResult.value.sha256B} compact />
+                  </div>
+                  <div class="hash-digest">{diffResult.value.sha256B}</div>
+                </div>
+              </div>
+
+              {tab.value === 'diff' && diffResult.value.samples.length > 0 && (
+                <table class="info-table">
+                  <thead>
+                    <tr>
+                      <th>Byte Offset</th>
+                      <th>File A</th>
+                      <th>File B</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {diffResult.value.samples.slice(0, 30).map((s) => (
+                      <tr key={s.offset}>
+                        <td>0x{s.offset.toString(16).padStart(8, '0')}</td>
+                        <td>{s.byteA === null ? 'EOF' : `0x${s.byteA.toString(16).padStart(2, '0')}`}</td>
+                        <td>{s.byteB === null ? 'EOF' : `0x${s.byteB.toString(16).padStart(2, '0')}`}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {tab.value === 'manifest' && (
+        <div class="tool-stack">
+          <div class="drop-zone">
+            <div class="dz-title">
+              {manifestFiles.value && manifestFiles.value.length > 0
+                ? `${manifestFiles.value.length} local file(s) loaded for manifest checking/generation`
+                : 'Select one or more local files to verify against or generate a manifest'}
+            </div>
+            <label class="file-select-btn" style={{ marginTop: '10px' }}>
+              <UploadIcon />
+              <span>Select Files</span>
+              <input
+                type="file"
+                multiple
+                class="hidden"
+                onChange$={(_, el) => {
+                  const arr = el.files ? Array.from(el.files) : [];
+                  manifestFiles.value = noSerialize(arr);
+                }}
+              />
+            </label>
+          </div>
+
+          <div>
+            <label class="field-label" for="manifest-box">
+              Checksum Manifest (<code>sha256sum</code> / BSD format)
+            </label>
+            <textarea
+              id="manifest-box"
+              class="text-area mono"
+              placeholder={'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 *empty.txt\nSHA256 (release.zip) = ...'}
+              value={manifestText.value}
+              onInput$={(_, el) => {
+                manifestText.value = el.value;
+              }}
+            />
+          </div>
+
+          <div class="tool-btn-row">
+            <button type="button" class="action-btn" onClick$={verifyManifest$}>
+              Verify Loaded Files Against Manifest
+            </button>
+            <button type="button" class="secondary-btn" onClick$={createManifest$}>
+              Create SHA-256 Manifest from Files
+            </button>
+          </div>
+
+          {generatedManifest.value && (
+            <div class="tool-stack">
+              <div class="tool-btn-row" style={{ justifyContent: 'space-between' }}>
+                <span class="field-label" style={{ margin: 0 }}>
+                  Generated SHA-256 Manifest
+                </span>
+                <CopyButton value={generatedManifest.value} label="Copy Manifest" />
+              </div>
+              <div class="code-block-box">{generatedManifest.value}</div>
+            </div>
+          )}
+
+          {manifestResults.value.length > 0 && (
+            <div class="findings-list">
+              {manifestResults.value.map((r) => (
+                <div
+                  key={`${r.filename}-${r.expected}`}
+                  class={`finding-item ${
+                    r.status === 'mismatch' ? 'high' : r.status === 'missing' ? 'medium' : ''
+                  }`}
+                >
+                  <div class="finding-title">
+                    {r.filename} — {r.status.toUpperCase()} ({r.algorithm})
+                  </div>
+                  <div class="finding-detail">
+                    Expected: {r.expected}
+                    {r.actual ? `\nActual:   ${r.actual}` : '\nFile not among selected files.'}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      <WorkerProgress
+        active={workerActive.value}
+        percent={workerPercent.value}
+        label={workerLabel.value}
+        onCancel$={() => workerHandle.value?.cancel()}
+      />
+
+      <StatusBanner kind={statusKind.value} message={statusText.value} />
     </div>
   );
 });

@@ -1,334 +1,354 @@
-import { $, component$, useSignal, useStore, useVisibleTask$ } from '@builder.io/qwik';
-import { CheckIcon, CopyIcon, KeyIcon, RefreshIcon } from '../icons/icons';
+import { $, component$, useSignal } from '@builder.io/qwik';
+import { RefreshIcon } from '../icons/icons';
+import { CopyButton, StatusBanner } from '../ui/shared';
 import {
   generatePassword,
-  type GeneratedPasswordResult,
-  type PasswordGeneratorOptions,
+  type GeneratorMode,
 } from '../../lib/password';
 
 export const PasswordGeneratorTool = component$(() => {
-  const opts = useStore<PasswordGeneratorOptions>({
-    mode: 'random',
-    length: 20,
-    uppercase: true,
-    lowercase: true,
-    numbers: true,
-    symbols: true,
-    excludeAmbiguous: false,
-    wordCount: 5,
-    separator: '-',
-    capitalizeWords: true,
-    includeNumberInPhrase: true,
-  });
+  const mode = useSignal<GeneratorMode>('random');
+  const length = useSignal(20);
+  const uppercase = useSignal(true);
+  const lowercase = useSignal(true);
+  const numbers = useSignal(true);
+  const symbols = useSignal(true);
+  const excludeAmbiguous = useSignal(true);
+  const customCharset = useSignal('ABCDEFGHJKLMNPQRSTUVWXYZ23456789');
 
-  const current = useSignal<GeneratedPasswordResult>({
-    password: '',
-    entropyBits: 0,
-    characterPool: 0,
-  });
-  const batch = useSignal<GeneratedPasswordResult[]>([]);
-  const copiedIndex = useSignal<number | null>(null);
+  const wordCount = useSignal(5);
+  const separator = useSignal('-');
+  const capitalizeWords = useSignal(true);
+  const includeNumberInPhrase = useSignal(false);
+
+  const pinLength = useSignal(6);
+  const backupCount = useSignal(8);
+  const backupGroups = useSignal(2);
+
+  const output = useSignal('');
+  const entropyBits = useSignal(0);
+  const poolSize = useSignal(0);
+  const formulaNote = useSignal('');
+  const errorMsg = useSignal('');
 
   const regenerate$ = $(() => {
-    current.value = generatePassword({ ...opts });
-    const list: GeneratedPasswordResult[] = [];
-    for (let i = 0; i < 4; i++) {
-      list.push(generatePassword({ ...opts }));
-    }
-    batch.value = list;
-    copiedIndex.value = null;
-  });
-
-  useVisibleTask$(() => {
-    current.value = generatePassword({ ...opts });
-    const list: GeneratedPasswordResult[] = [];
-    for (let i = 0; i < 4; i++) {
-      list.push(generatePassword({ ...opts }));
-    }
-    batch.value = list;
-  });
-
-  const copyText$ = $(async (value: string, idx: number) => {
-    if (!value) return;
     try {
-      await navigator.clipboard.writeText(value);
-      copiedIndex.value = idx;
-      setTimeout(() => {
-        if (copiedIndex.value === idx) copiedIndex.value = null;
-      }, 1800);
-    } catch {
-      // Clipboard fallback ignored if blocked
+      const effectiveLen = mode.value === 'pin' ? pinLength.value : length.value;
+      const res = generatePassword({
+        mode: mode.value,
+        length: effectiveLen,
+        uppercase: uppercase.value,
+        lowercase: lowercase.value,
+        numbers: numbers.value,
+        symbols: symbols.value,
+        excludeAmbiguous: excludeAmbiguous.value,
+        excludedChars: '',
+        customCharset: customCharset.value,
+        wordCount: wordCount.value,
+        separator: separator.value,
+        capitalizeWords: capitalizeWords.value,
+        includeNumberInPhrase: includeNumberInPhrase.value,
+        backupCodeCount: backupCount.value,
+        backupCodeGroups: backupGroups.value,
+      });
+      output.value = res.password;
+      entropyBits.value = res.entropyBits;
+      poolSize.value = res.characterPool;
+      formulaNote.value = res.formulaNote;
+      errorMsg.value = '';
+    } catch (err) {
+      errorMsg.value = err instanceof Error ? err.message : 'Generation failed.';
     }
   });
-
-  const strengthColor =
-    current.value.entropyBits >= 95
-      ? 'var(--brand)'
-      : current.value.entropyBits >= 65
-        ? 'var(--cyan)'
-        : 'var(--warn)';
 
   return (
-    <div class="card">
-      <div class="tool-card-head">
-        <div>
-          <h2 class="tool-card-title">Password &amp; Passphrase Generator</h2>
-          <p class="tool-card-sub">
-            Unbiased cryptographic generation powered by <code>crypto.getRandomValues()</code>.
-          </p>
-        </div>
-        <span class="local-badge">CSPRNG</span>
+    <div class="tool-stack">
+      <div class="segmented" role="tablist" aria-label="Generator mode">
+        {(
+          [
+            ['random', 'Random'],
+            ['passphrase', 'Passphrase'],
+            ['pin', 'PIN'],
+            ['backup-codes', 'Backup Codes'],
+            ['custom', 'Custom Set'],
+          ] as Array<[GeneratorMode, string]>
+        ).map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            class={`segmented-btn ${mode.value === id ? 'active' : ''}`}
+            onClick$={() => {
+              mode.value = id;
+              regenerate$();
+            }}
+          >
+            {label}
+          </button>
+        ))}
       </div>
 
-      {/* Mode Switch */}
-      <div class="segmented" role="tablist" aria-label="Password mode">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={opts.mode === 'random'}
-          class={{ 'segmented-btn': true, active: opts.mode === 'random' }}
-          onClick$={async () => {
-            opts.mode = 'random';
-            await regenerate$();
-          }}
-        >
-          Random Characters
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={opts.mode === 'passphrase'}
-          class={{ 'segmented-btn': true, active: opts.mode === 'passphrase' }}
-          onClick$={async () => {
-            opts.mode = 'passphrase';
-            await regenerate$();
-          }}
-        >
-          Memorable Passphrase
-        </button>
-      </div>
-
-      {/* Primary Generated Output */}
-      <div class="generated-box">
-        <div class="generated-value" aria-live="polite">
-          {current.value.password || 'Generating locally...'}
+      {output.value ? (
+        <div class="generated-box">
+          <div
+            class="generated-value"
+            style={{ whiteSpace: mode.value === 'backup-codes' ? 'pre-wrap' : undefined }}
+          >
+            {output.value}
+          </div>
+          <CopyButton value={output.value} compact />
         </div>
-        <button
-          type="button"
-          class="icon-btn"
-          title="Regenerate"
-          aria-label="Regenerate password"
-          onClick$={regenerate$}
-        >
-          <RefreshIcon />
-        </button>
-        <button
-          type="button"
-          class="icon-btn"
-          title="Copy password"
-          aria-label="Copy generated password"
-          onClick$={() => copyText$(current.value.password, -1)}
-        >
-          {copiedIndex.value === -1 ? <CheckIcon /> : <CopyIcon />}
-        </button>
-      </div>
-
-      <div class="stats-grid">
-        <div class="stat-box">
-          <div class="stat-label">Estimated Entropy</div>
-          <div class="stat-value" style={{ color: strengthColor }}>
-            {current.value.entropyBits} bits
-          </div>
-        </div>
-        <div class="stat-box">
-          <div class="stat-label">
-            {opts.mode === 'random' ? 'Character Pool' : 'Wordlist Size'}
-          </div>
-          <div class="stat-value">
-            {current.value.characterPool} {opts.mode === 'random' ? 'symbols' : 'words'}
-          </div>
-        </div>
-      </div>
-
-      {/* Mode-Specific Controls */}
-      {opts.mode === 'random' ? (
-        <>
-          <div class="range-row">
-            <div class="range-head">
-              <label class="field-label" style={{ marginBottom: 0 }} for="pw-len-range">
-                Password Length
-              </label>
-              <span class="range-val">{opts.length} chars</span>
-            </div>
-            <input
-              id="pw-len-range"
-              type="range"
-              min={8}
-              max={64}
-              value={opts.length}
-              class="range-input"
-              onInput$={async (_, el) => {
-                opts.length = Number(el.value);
-                await regenerate$();
-              }}
-            />
-          </div>
-
-          <div class="controls-grid">
-            <label class="toggle-tile">
-              <span>Uppercase (A&ndash;Z)</span>
-              <input
-                type="checkbox"
-                checked={opts.uppercase}
-                onChange$={async (_, el) => {
-                  opts.uppercase = el.checked;
-                  await regenerate$();
-                }}
-              />
-            </label>
-            <label class="toggle-tile">
-              <span>Lowercase (a&ndash;z)</span>
-              <input
-                type="checkbox"
-                checked={opts.lowercase}
-                onChange$={async (_, el) => {
-                  opts.lowercase = el.checked;
-                  await regenerate$();
-                }}
-              />
-            </label>
-            <label class="toggle-tile">
-              <span>Numbers (0&ndash;9)</span>
-              <input
-                type="checkbox"
-                checked={opts.numbers}
-                onChange$={async (_, el) => {
-                  opts.numbers = el.checked;
-                  await regenerate$();
-                }}
-              />
-            </label>
-            <label class="toggle-tile">
-              <span>Symbols (!@#$...)</span>
-              <input
-                type="checkbox"
-                checked={opts.symbols}
-                onChange$={async (_, el) => {
-                  opts.symbols = el.checked;
-                  await regenerate$();
-                }}
-              />
-            </label>
-          </div>
-
-          <label class="toggle-tile" style={{ marginTop: '12px' }}>
-            <span>Exclude ambiguous characters (0, O, 1, l, I, |)</span>
-            <input
-              type="checkbox"
-              checked={opts.excludeAmbiguous}
-              onChange$={async (_, el) => {
-                opts.excludeAmbiguous = el.checked;
-                await regenerate$();
-              }}
-            />
-          </label>
-        </>
       ) : (
-        <>
-          <div class="range-row">
-            <div class="range-head">
-              <label class="field-label" style={{ marginBottom: 0 }} for="phrase-words-range">
-                Word Count
-              </label>
-              <span class="range-val">{opts.wordCount} words</span>
-            </div>
-            <input
-              id="phrase-words-range"
-              type="range"
-              min={3}
-              max={10}
-              value={opts.wordCount}
-              class="range-input"
-              onInput$={async (_, el) => {
-                opts.wordCount = Number(el.value);
-                await regenerate$();
-              }}
-            />
-          </div>
-
-          <div class="controls-grid">
-            <div>
-              <label class="field-label" for="phrase-sep">
-                Separator
-              </label>
-              <select
-                id="phrase-sep"
-                class="select-input"
-                value={opts.separator}
-                onChange$={async (_, el) => {
-                  opts.separator = el.value;
-                  await regenerate$();
-                }}
-              >
-                <option value="-">Hyphen (-)</option>
-                <option value="_">Underscore (_)</option>
-                <option value=".">Period (.)</option>
-                <option value=" ">Space ( )</option>
-              </select>
-            </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', justifyContent: 'flex-end' }}>
-              <label class="toggle-tile">
-                <span>Capitalize words</span>
-                <input
-                  type="checkbox"
-                  checked={opts.capitalizeWords}
-                  onChange$={async (_, el) => {
-                    opts.capitalizeWords = el.checked;
-                    await regenerate$();
-                  }}
-                />
-              </label>
-              <label class="toggle-tile">
-                <span>Include number</span>
-                <input
-                  type="checkbox"
-                  checked={opts.includeNumberInPhrase}
-                  onChange$={async (_, el) => {
-                    opts.includeNumberInPhrase = el.checked;
-                    await regenerate$();
-                  }}
-                />
-              </label>
-            </div>
-          </div>
-        </>
+        <div class="tool-notice">
+          Configure options below and click <strong>Generate</strong> to create a high-entropy secret
+          using rejection-sampled CSPRNG (<code>crypto.getRandomValues</code>).
+        </div>
       )}
 
-      <button type="button" class="action-btn" onClick$={regenerate$}>
-        <KeyIcon /> Generate Fresh Candidates
-      </button>
-
-      {/* Batch Candidates */}
-      {batch.value.length > 0 && (
-        <div class="hash-list">
-          <span class="field-label" style={{ marginBottom: '2px' }}>
-            Alternative Candidates
-          </span>
-          {batch.value.map((item, idx) => (
-            <div key={idx} class="hash-row" style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-              <span class="hash-digest" style={{ flex: 1 }}>
-                {item.password}
-              </span>
-              <button
-                type="button"
-                class="icon-btn"
-                aria-label={`Copy candidate ${idx + 1}`}
-                onClick$={() => copyText$(item.password, idx)}
-              >
-                {copiedIndex.value === idx ? <CheckIcon /> : <CopyIcon />}
-              </button>
+      {mode.value === 'random' && (
+        <div class="tool-stack">
+          <div class="range-row">
+            <div class="range-head">
+              <span>Password Length</span>
+              <span class="range-val">{length.value} characters</span>
             </div>
-          ))}
+            <input
+              type="range"
+              min="8"
+              max="128"
+              value={length.value}
+              class="range-input"
+              onInput$={(_, el) => {
+                length.value = Number(el.value);
+              }}
+            />
+          </div>
+          <div class="controls-grid">
+            <label class="toggle-tile">
+              <input
+                type="checkbox"
+                checked={uppercase.value}
+                onChange$={(_, el) => {
+                  uppercase.value = el.checked;
+                }}
+              />
+              <span>Uppercase (A-Z)</span>
+            </label>
+            <label class="toggle-tile">
+              <input
+                type="checkbox"
+                checked={lowercase.value}
+                onChange$={(_, el) => {
+                  lowercase.value = el.checked;
+                }}
+              />
+              <span>Lowercase (a-z)</span>
+            </label>
+            <label class="toggle-tile">
+              <input
+                type="checkbox"
+                checked={numbers.value}
+                onChange$={(_, el) => {
+                  numbers.value = el.checked;
+                }}
+              />
+              <span>Digits (0-9)</span>
+            </label>
+            <label class="toggle-tile">
+              <input
+                type="checkbox"
+                checked={symbols.value}
+                onChange$={(_, el) => {
+                  symbols.value = el.checked;
+                }}
+              />
+              <span>Symbols (!@#...)</span>
+            </label>
+            <label class="toggle-tile">
+              <input
+                type="checkbox"
+                checked={excludeAmbiguous.value}
+                onChange$={(_, el) => {
+                  excludeAmbiguous.value = el.checked;
+                }}
+              />
+              <span>Exclude Ambiguous (Il1O0)</span>
+            </label>
+          </div>
+        </div>
+      )}
+
+      {mode.value === 'passphrase' && (
+        <div class="tool-stack">
+          <div class="range-row">
+            <div class="range-head">
+              <span>Word Count (512-word list, 9 bits/word)</span>
+              <span class="range-val">{wordCount.value} words</span>
+            </div>
+            <input
+              type="range"
+              min="3"
+              max="12"
+              value={wordCount.value}
+              class="range-input"
+              onInput$={(_, el) => {
+                wordCount.value = Number(el.value);
+              }}
+            />
+          </div>
+          <div class="controls-grid">
+            <div>
+              <label class="field-label" for="pw-sep">
+                Separator
+              </label>
+              <input
+                id="pw-sep"
+                type="text"
+                maxLength={3}
+                class="text-input mono"
+                value={separator.value}
+                onInput$={(_, el) => {
+                  separator.value = el.value;
+                }}
+              />
+            </div>
+            <label class="toggle-tile">
+              <input
+                type="checkbox"
+                checked={capitalizeWords.value}
+                onChange$={(_, el) => {
+                  capitalizeWords.value = el.checked;
+                }}
+              />
+              <span>Capitalize Words</span>
+            </label>
+            <label class="toggle-tile">
+              <input
+                type="checkbox"
+                checked={includeNumberInPhrase.value}
+                onChange$={(_, el) => {
+                  includeNumberInPhrase.value = el.checked;
+                }}
+              />
+              <span>Append Random Digit Pair</span>
+            </label>
+          </div>
+        </div>
+      )}
+
+      {mode.value === 'pin' && (
+        <div class="range-row">
+          <div class="range-head">
+            <span>PIN Length</span>
+            <span class="range-val">{pinLength.value} digits</span>
+          </div>
+          <input
+            type="range"
+            min="4"
+            max="16"
+            value={pinLength.value}
+            class="range-input"
+            onInput$={(_, el) => {
+              pinLength.value = Number(el.value);
+            }}
+          />
+        </div>
+      )}
+
+      {mode.value === 'backup-codes' && (
+        <div class="controls-grid">
+          <div>
+            <label class="field-label" for="backup-count">
+              Number of Recovery Codes
+            </label>
+            <input
+              id="backup-count"
+              type="number"
+              min="4"
+              max="20"
+              class="text-input mono"
+              value={backupCount.value}
+              onInput$={(_, el) => {
+                backupCount.value = Math.max(4, Math.min(20, Number(el.value) || 8));
+              }}
+            />
+          </div>
+          <div>
+            <label class="field-label" for="backup-groups">
+              4-Char Groups per Code
+            </label>
+            <input
+              id="backup-groups"
+              type="number"
+              min="2"
+              max="4"
+              class="text-input mono"
+              value={backupGroups.value}
+              onInput$={(_, el) => {
+                backupGroups.value = Math.max(2, Math.min(4, Number(el.value) || 2));
+              }}
+            />
+          </div>
+        </div>
+      )}
+
+      {mode.value === 'custom' && (
+        <div class="tool-stack">
+          <div>
+            <label class="field-label" for="custom-charset">
+              Custom Character Set (deduplicated automatically)
+            </label>
+            <input
+              id="custom-charset"
+              type="text"
+              class="text-input mono"
+              value={customCharset.value}
+              onInput$={(_, el) => {
+                customCharset.value = el.value;
+              }}
+            />
+          </div>
+          <div class="range-row">
+            <div class="range-head">
+              <span>Output Length</span>
+              <span class="range-val">{length.value} characters</span>
+            </div>
+            <input
+              type="range"
+              min="6"
+              max="128"
+              value={length.value}
+              class="range-input"
+              onInput$={(_, el) => {
+                length.value = Number(el.value);
+              }}
+            />
+          </div>
+        </div>
+      )}
+
+      <div class="tool-btn-row">
+        <button type="button" class="action-btn" onClick$={regenerate$}>
+          <RefreshIcon />
+          <span>Generate</span>
+        </button>
+        {output.value && <CopyButton value={output.value} label="Copy Output" />}
+      </div>
+
+      {errorMsg.value && <StatusBanner kind="error" message={errorMsg.value} />}
+
+      {output.value && (
+        <div class="tool-stack">
+          <div class="stats-grid">
+            <div class="stat-box">
+              <div class="stat-label">Estimated Entropy</div>
+              <div class="stat-value">{entropyBits.value} bits</div>
+            </div>
+            <div class="stat-box">
+              <div class="stat-label">Alphabet / Pool Size</div>
+              <div class="stat-value">{poolSize.value}</div>
+            </div>
+          </div>
+          <div class="tool-notice">Entropy model: {formulaNote.value}</div>
         </div>
       )}
     </div>

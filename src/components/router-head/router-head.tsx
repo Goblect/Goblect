@@ -3,6 +3,7 @@ import { useDocumentHead, useLocation } from '@builder.io/qwik-city';
 
 /**
  * The RouterHead component is placed inside of the document `<head>` element.
+ * Zero external network font/CDN requests are included to guarantee offline/client-only privacy.
  */
 export const RouterHead = component$(() => {
   const head = useDocumentHead();
@@ -10,18 +11,13 @@ export const RouterHead = component$(() => {
 
   return (
     <>
-      <title>{head.title || 'Goblect — Client-Side Privacy & Security Suite'}</title>
+      <title>{head.title || 'Goblect — Privacy & File Tools'}</title>
 
       <link rel="canonical" href={loc.url.href} />
       <meta name="viewport" content="width=device-width, initial-scale=1.0" />
       <meta name="theme-color" content="#070709" />
-      <link rel="icon" type="image/x-icon" href="/favicon.ico" />
-      <link rel="preconnect" href="https://fonts.googleapis.com" />
-      <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
-      <link
-        href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=Playfair+Display:ital,wght@0,600;1,400&display=swap"
-        rel="stylesheet"
-      />
+      <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+      <link rel="alternate icon" type="image/x-icon" href="/favicon.ico" />
 
       {head.meta.map((m) => (
         <meta key={m.key} {...m} />

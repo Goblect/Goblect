@@ -1,68 +1,66 @@
 import { component$ } from '@builder.io/qwik';
 import type { DocumentHead } from '@builder.io/qwik-city';
-import { ShieldIcon } from '../../components/icons/icons';
-
-export default component$(() => {
-  return (
-    <main class="page-main">
-      <div class="page-container">
-        <div class="page-hero">
-          <div class="page-eyebrow">
-            <ShieldIcon /> Privacy Policy
-          </div>
-          <h1 class="page-title">Privacy Policy</h1>
-          <p class="page-lead">Effective date: December 2026 &mdash; Zero Collection, Zero Servers</p>
-        </div>
-
-        <section class="content-section">
-          <h2>What We Collect</h2>
-          <p>
-            <strong>Nothing.</strong> No files, no passwords, no hashes, no metadata, no analytics,
-            no tracking cookies, and no user accounts.
-          </p>
-        </section>
-
-        <section class="content-section">
-          <h2>How Goblect Works</h2>
-          <p>
-            Unlike earlier server-assisted prototypes, Goblect runs <strong>100% locally</strong>{' '}
-            inside your browser. All file encryption, decryption, password generation, password
-            auditing, cryptographic hashing, checksum comparison, and metadata scrubbing execute
-            strictly on your device using browser-native APIs.
-          </p>
-          <p>
-            No files, passwords, or derived keys are ever transmitted over the network. Once the
-            application is loaded, all tools function offline.
-          </p>
-        </section>
-
-        <section class="content-section">
-          <h2>Third-Party Assets</h2>
-          <p>
-            Visual brand assets (logos, icons, and mascot) are bundled directly with the Goblect
-            application in its local <code>/assets/</code> directory rather than loaded from
-            external asset CDNs.
-          </p>
-        </section>
-
-        <section class="content-section">
-          <h2>Contact</h2>
-          <p>
-            Questions regarding privacy or security can be sent to{' '}
-            <a href="mailto:xensenx.dev@gmail.com">xensenx.dev@gmail.com</a>.
-          </p>
-        </section>
-      </div>
-    </main>
-  );
-});
 
 export const head: DocumentHead = {
   title: 'Privacy Policy — Goblect',
   meta: [
     {
       name: 'description',
-      content: 'Goblect collects nothing. All cryptography and file tools run 100% locally in your browser.',
+      content:
+        'Goblect runs 100% locally in your browser with zero servers, zero accounts, zero analytics, and zero data collection.',
     },
   ],
 };
+
+export default component$(() => {
+  return (
+    <main class="page-main">
+      <div class="page-container">
+        <div class="page-hero">
+          <div class="page-eyebrow">Zero Collection · Zero Telemetry</div>
+          <h1 class="page-title">Privacy Policy</h1>
+          <p class="page-lead">
+            Goblect operates solely as static code inside your browser. We cannot see, intercept,
+            log, or recover any files, passwords, keys, URLs, certificates, or text you process.
+          </p>
+        </div>
+
+        <div class="content-section">
+          <h2>What Stays on Your Device</h2>
+          <ul>
+            <li>
+              <strong>Files &amp; Archives:</strong> All encryption, hashing, diffing, metadata
+              removal, magic-byte inspection, and PDF/image redaction execute solely on your device.
+            </li>
+            <li>
+              <strong>Passwords, Keys, TOTP Seeds &amp; Shamir Shares:</strong> Kept in volatile
+              browser RAM only. Refreshing or closing the tab wipes them; Goblect never writes
+              secrets to `localStorage`, `sessionStorage`, cookies, or `IndexedDB`.
+            </li>
+            <li>
+              <strong>Camera Permission (QR Inspector Only):</strong> Camera access is never requested
+              unless you click &ldquo;Start Camera Scan&rdquo; in the QR Inspector. Frames are decoded
+              locally by `jsQR`, and all camera tracks stop immediately on capture or navigation.
+            </li>
+            <li>
+              <strong>Offline Links &amp; Chronicles:</strong> URL Inspector never fetches URLs you
+              paste. Clicking external educational links (such as NIST, EFF, or FTC guides in Goblect
+              Chronicles) or the optional Ko-fi support button opens standard third-party pages in a
+              new browser tab under `rel=&quot;noopener noreferrer&quot;`.
+            </li>
+          </ul>
+        </div>
+
+        <div class="content-section">
+          <h2>Hosting Logs</h2>
+          <p>
+            Static asset hosting providers (such as Cloudflare Pages) deliver HTML, CSS, JavaScript,
+            and offline WASM files when you first load the site and may record standard HTTP access
+            metadata (such as IP address or user-agent) at the network layer according to the host&apos;s
+            infrastructure policy. Once loaded, every Goblect utility runs offline in your browser.
+          </p>
+        </div>
+      </div>
+    </main>
+  );
+});
